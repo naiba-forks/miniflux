@@ -10,13 +10,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"miniflux.app/v2/internal/http/server/servertest"
 )
 
 func TestClientLogin(t *testing.T) {
 	t.Parallel()
 
 	user := newTestUser(t)
-	anonymous := &googleReaderClient{baseURL: requireTestServer(t).URL}
+	anonymous := &googleReaderClient{baseURL: servertest.Require(t).URL}
 	credentials := url.Values{"Email": {user.username}, "Passwd": {testGoogleReaderPassword}}
 
 	if !strings.HasPrefix(user.reader.token, user.username+"/") {
@@ -51,7 +54,7 @@ func TestClientLoginRejectsInvalidCredentials(t *testing.T) {
 	disabledUser := newTestUser(t)
 	setGoogleReaderIntegration(t, disabledUser.id, false, testGoogleReaderPassword)
 
-	anonymous := &googleReaderClient{baseURL: requireTestServer(t).URL}
+	anonymous := &googleReaderClient{baseURL: servertest.Require(t).URL}
 
 	scenarios := []struct {
 		name     string
@@ -78,12 +81,59 @@ func TestClientLoginRejectsInvalidCredentials(t *testing.T) {
 	}
 }
 
+// ClientLogin must take as long for usernames that cannot log in as for a wrong password, or the response time reveals which usernames exist.
+func TestClientLoginTakesAsLongForUnknownUsernames(t *testing.T) {
+	// Not parallel: Go runs sequential tests while the parallel ones are paused, so no other ClientLogin skews the measurements.
+	user := newTestUser(t)
+	disabledUser := newTestUser(t)
+	setGoogleReaderIntegration(t, disabledUser.id, false, testGoogleReaderPassword)
+
+	anonymous := &googleReaderClient{baseURL: servertest.Require(t).URL}
+
+	// The first scenario is the baseline: the username exists, so the password is compared with its bcrypt hash.
+	scenarios := []struct {
+		name     string
+		username string
+	}{
+		{"wrong password", user.username},
+		{"unknown username", "unknown_googlereader_user"},
+		{"Google Reader disabled", disabledUser.username},
+	}
+
+	// Interleave the scenarios so that load on the machine affects them all alike, and keep the fastest attempt because noise only adds time.
+	fastest := make([]time.Duration, len(scenarios))
+	for attempt := range 5 {
+		for index, scenario := range scenarios {
+			start := time.Now()
+			status, body := anonymous.post(t, "/accounts/ClientLogin", url.Values{
+				"Email":  {scenario.username},
+				"Passwd": {"wrong password"},
+				"output": {"json"},
+			})
+			elapsed := time.Since(start)
+			requireStatus(t, status, body, http.StatusUnauthorized)
+
+			if attempt == 0 || elapsed < fastest[index] {
+				fastest[index] = elapsed
+			}
+		}
+	}
+
+	baseline := fastest[0]
+	for index, scenario := range scenarios[1:] {
+		if elapsed := fastest[index+1]; elapsed < baseline/2 {
+			t.Errorf(`ClientLogin with %s took %v, much less than the %v it took with a wrong password: the response time reveals whether the username exists`,
+				scenario.name, elapsed, baseline)
+		}
+	}
+}
+
 func TestAuthenticationRejectsInvalidTokens(t *testing.T) {
 	t.Parallel()
 
 	user := newTestUser(t)
 	otherUser := newTestUser(t)
-	baseURL := requireTestServer(t).URL
+	baseURL := servertest.Require(t).URL
 
 	_, hash, _ := strings.Cut(user.reader.token, "/")
 	_, otherHash, _ := strings.Cut(otherUser.reader.token, "/")
@@ -134,7 +184,7 @@ func TestAuthenticationRejectsInvalidTokens(t *testing.T) {
 				request.Header.Set("Authorization", scenario.authorization)
 			}
 
-			status, body := send(t, request)
+			status, body := servertest.Send(t, request)
 			requireStatus(t, status, body, http.StatusUnauthorized)
 		})
 	}
@@ -197,7 +247,7 @@ func TestUnimplementedEndpointsReturnEmptyList(t *testing.T) {
 	t.Parallel()
 
 	user := newTestUser(t)
-	anonymous := &googleReaderClient{baseURL: requireTestServer(t).URL}
+	anonymous := &googleReaderClient{baseURL: servertest.Require(t).URL}
 
 	status, body := user.reader.get(t, "/reader/api/0/unread-count", nil)
 	requireStatus(t, status, body, http.StatusOK)

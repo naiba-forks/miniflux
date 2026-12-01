@@ -246,7 +246,7 @@
     "form.integration.gotify_activate": "推送条目到 Gotify",
     "form.integration.gotify_priority": "Gotify 优先级",
     "form.integration.gotify_server_url": "Gotify 服务器 URL",
-    "form.integration.gotify_token": "Gotify token",
+    "form.integration.gotify_token": "Gotify 令牌",
     "page.ai_digest.generate_summary": "生成本页总结",
     "page.ai_digest.generating_summary": "正在生成...",
     "page.ai_digest.read_aloud": "🔊 朗读",
@@ -514,8 +514,8 @@
     "page.api_keys.table.created_at": "创建日期",
     "page.api_keys.table.description": "描述",
     "page.api_keys.table.last_used_at": "最后使用",
-    "page.api_keys.table.token": "令牌",
     "page.api_keys.title": "API 密钥",
+    "page.api_keys.token_shown_once": "请立即复制此 API 密钥。出于安全原因，它将不会再次显示。",
     "page.authentication.title": "认证",
     "page.categories.entries": "条目",
     "page.categories.feed_count": [

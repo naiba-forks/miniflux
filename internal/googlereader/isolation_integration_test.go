@@ -28,7 +28,7 @@ func newOwnerWithPrivateFeed(t *testing.T) (*testUser, int64, miniflux.Entries) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return owner, feedID, feedEntries(t, owner, feedID)
+	return owner, feedID, servertest.FeedEntries(t, owner.rest, feedID)
 }
 
 func TestUsersCannotReadOtherUsersData(t *testing.T) {
@@ -99,7 +99,7 @@ func TestUsersCannotChangeOtherUsersData(t *testing.T) {
 		expectedStatus int
 	}{
 		{"mark the items as read and starred", "/reader/api/0/edit-tag", url.Values{"i": decimalItemIDs(entries), "a": {readStream, starredStream}}, http.StatusOK},
-		{"mark the feed as read", "/reader/api/0/mark-all-as-read", url.Values{"s": {feedStream(feedID)}}, http.StatusOK},
+		{"mark the feed as read", "/reader/api/0/mark-all-as-read", url.Values{"s": {feedStream(feedID)}}, http.StatusNotFound},
 		{"mark the label as read", "/reader/api/0/mark-all-as-read", url.Values{"s": {labelStream("Private")}}, http.StatusNotFound},
 		{"rename the feed", "/reader/api/0/subscription/edit", url.Values{"ac": {"edit"}, "s": {feedStream(feedID)}, "t": {"Stolen"}}, http.StatusBadRequest},
 		{"move the feed", "/reader/api/0/subscription/edit", url.Values{"ac": {"edit"}, "s": {feedStream(feedID)}, "a": {labelStream("Stolen")}}, http.StatusBadRequest},
@@ -123,7 +123,7 @@ func TestUsersCannotChangeOtherUsersData(t *testing.T) {
 		t.Errorf(`Expected the feed to be unchanged, got %q in %q`, feed.Title, feed.Category.Title)
 	}
 
-	for _, entry := range feedEntries(t, owner, feedID) {
+	for _, entry := range servertest.FeedEntries(t, owner.rest, feedID) {
 		if entry.Status != miniflux.EntryStatusUnread || entry.Starred {
 			t.Errorf(`Expected entry %d to be unchanged, got %s with starred=%v`, entry.ID, entry.Status, entry.Starred)
 		}

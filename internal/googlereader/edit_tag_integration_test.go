@@ -32,6 +32,8 @@ func TestEditTagEndpoint(t *testing.T) {
 		{"remove read", read, false, url.Values{"r": {readStream}}, unread, false},
 		{"add kept-unread", read, false, url.Values{"a": {keptUnreadStream}}, unread, false},
 		{"remove kept-unread", unread, false, url.Values{"r": {keptUnreadStream}}, read, false},
+		{"add read and remove kept-unread", unread, false, url.Values{"a": {readStream}, "r": {keptUnreadStream}}, read, false},
+		{"add kept-unread and remove read", read, false, url.Values{"a": {keptUnreadStream}, "r": {readStream}}, unread, false},
 		{"add starred", unread, false, url.Values{"a": {starredStream}}, unread, true},
 		{"remove starred", unread, true, url.Values{"r": {starredStream}}, unread, false},
 		{"add read and starred", unread, false, url.Values{"a": {readStream, starredStream}}, read, true},
@@ -64,7 +66,7 @@ func TestEditTagEndpoint(t *testing.T) {
 			}
 			user.reader.postOK(t, "/reader/api/0/edit-tag", form)
 
-			entries = feedEntries(t, user, feedID)
+			entries = servertest.FeedEntries(t, user.rest, feedID)
 			for _, entry := range entries[:2] {
 				if entry.Status != scenario.expectedStatus || entry.Starred != scenario.expectedStarred {
 					t.Errorf(`Expected entry %d to be %s with starred=%v, got %s with starred=%v`, entry.ID, scenario.expectedStatus, scenario.expectedStarred, entry.Status, entry.Starred)
@@ -90,6 +92,7 @@ func TestEditTagRejectsInvalidRequests(t *testing.T) {
 	}{
 		{"missing item ID", url.Values{"a": {readStream}}},
 		{"invalid item ID", url.Values{"i": {"invalid"}, "a": {readStream}}},
+		{"item ID with trailing characters", url.Values{"i": {longItemID(entries[0].ID) + "garbage"}, "a": {readStream}}},
 		{"no tags", url.Values{"i": {itemID}}},
 		{"invalid tag", url.Values{"i": {itemID}, "a": {"invalid"}}},
 		{"invalid removed tag", url.Values{"i": {itemID}, "r": {"invalid"}}},
@@ -108,7 +111,7 @@ func TestEditTagRejectsInvalidRequests(t *testing.T) {
 		})
 	}
 
-	for _, entry := range feedEntries(t, user, feedID) {
+	for _, entry := range servertest.FeedEntries(t, user.rest, feedID) {
 		if entry.Status != miniflux.EntryStatusUnread || entry.Starred {
 			t.Errorf(`Expected entry %d to be unchanged, got %s with starred=%v`, entry.ID, entry.Status, entry.Starred)
 		}
@@ -205,8 +208,13 @@ func TestMarkAllAsReadRejectsInvalidRequests(t *testing.T) {
 		expectedStatus int
 	}{
 		{"unknown label", url.Values{"s": {labelStream("Unknown")}}, http.StatusNotFound},
+		{"unknown feed", url.Values{"s": {feedStream(feedID + 1_000_000)}}, http.StatusNotFound},
+		{"missing stream", url.Values{}, http.StatusBadRequest},
 		{"invalid stream", url.Values{"s": {"invalid"}}, http.StatusBadRequest},
+		{"unsupported stream", url.Values{"s": {starredStream}}, http.StatusBadRequest},
 		{"invalid feed ID", url.Values{"s": {"feed/invalid"}}, http.StatusBadRequest},
+		{"zero feed ID", url.Values{"s": {"feed/0"}}, http.StatusBadRequest},
+		{"negative feed ID", url.Values{"s": {"feed/-1"}}, http.StatusBadRequest},
 		{"invalid timestamp", url.Values{"s": {feedStream(feedID)}, "ts": {"yesterday"}}, http.StatusBadRequest},
 	}
 
@@ -227,7 +235,7 @@ func TestMarkAllAsReadRejectsInvalidRequests(t *testing.T) {
 func entryStatuses(t *testing.T, user *testUser, feedID int64) []string {
 	t.Helper()
 
-	entries := feedEntries(t, user, feedID)
+	entries := servertest.FeedEntries(t, user.rest, feedID)
 	statuses := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		statuses = append(statuses, entry.Status)

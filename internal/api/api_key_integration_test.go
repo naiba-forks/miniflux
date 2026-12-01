@@ -8,14 +8,13 @@ import (
 	"testing"
 
 	miniflux "miniflux.app/v2/client"
+	"miniflux.app/v2/internal/http/server/servertest"
 )
 
 func TestAPIKeysEndpoint(t *testing.T) {
 	t.Parallel()
 
-	testConfig := requireIntegrationTestConfig(t)
-
-	regularUserClient, regularTestUser := testConfig.newRegularUser(t)
+	regularUserClient, regularTestUser := newRegularUser(t)
 	apiKeys, err := regularUserClient.APIKeys()
 	if err != nil {
 		t.Fatal(err)
@@ -62,15 +61,15 @@ func TestAPIKeysEndpoint(t *testing.T) {
 	if apiKeys[0].UserID != regularTestUser.ID {
 		t.Fatalf(`Invalid user ID for API key, got "%v" instead of "%v"`, apiKeys[0].UserID, regularTestUser.ID)
 	}
-	if apiKeys[0].Token != apiKey.Token {
-		t.Fatalf(`Invalid API key token, got "%v" instead of "%v"`, apiKeys[0].Token, apiKey.Token)
+	if apiKeys[0].Token != "" {
+		t.Fatalf(`Listing API keys should not return their token, got "%v"`, apiKeys[0].Token)
 	}
 	if apiKeys[0].Description != "Test API Key" {
 		t.Fatalf(`Invalid API key description, got "%v" instead of "Test API Key"`, apiKeys[0].Description)
 	}
 
 	// Create a new client using the API key.
-	apiKeyClient := miniflux.NewClient(testConfig.testBaseURL, apiKey.Token)
+	apiKeyClient := miniflux.NewClient(servertest.Require(t).URL, apiKey.Token)
 
 	// Fetch the user using the API key client.
 	user, err := apiKeyClient.Me()

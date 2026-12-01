@@ -331,8 +331,8 @@ func (r *RequestBuilder) ExecuteRequest(requestURL string) (*http.Response, erro
 
 	slog.Debug("Making outgoing request", slog.Group("request",
 		slog.String("method", req.Method),
-		slog.String("url", req.URL.String()),
-		slog.Any("headers", req.Header),
+		slog.String("url", urllib.RedactedURL(req.URL.String())),
+		slog.Any("headers", redactedHeaders(req.Header)),
 		slog.Bool("without_redirects", r.withoutRedirects),
 		slog.Bool("use_app_client_proxy", r.useClientProxy),
 		slog.String("client_proxy_url", clientProxyURLRedacted),
@@ -350,9 +350,9 @@ func (r *RequestBuilder) ExecuteRequest(requestURL string) (*http.Response, erro
 			slog.Warn("Retrying request due to proxy error",
 				slog.Int("retry", retry),
 				slog.Int("max_retries", maxProxyRetries),
-				slog.String("url", requestURL),
+				slog.String("url", urllib.RedactedURL(requestURL)),
 				slog.String("client_proxy_url", clientProxyURLRedacted),
-				slog.Any("previous_error", err),
+				slog.Any("previous_error", urllib.RedactURLInError(err)),
 			)
 			resp, err = client.Do(req)
 			if !isProxyError(err) {
@@ -361,7 +361,7 @@ func (r *RequestBuilder) ExecuteRequest(requestURL string) (*http.Response, erro
 		}
 	}
 
-	return resp, err
+	return resp, urllib.RedactURLInError(err)
 }
 
 // isProxyError returns true when the error indicates a failure in the proxy
@@ -378,6 +378,17 @@ func isProxyError(err error) bool {
 	return strings.Contains(msg, "proxyconnect") ||
 		strings.Contains(msg, "Bad Gateway") ||
 		strings.Contains(msg, "tunnel")
+}
+
+// redactedHeaders returns a copy of headers with the credential values replaced, for logging.
+func redactedHeaders(headers http.Header) http.Header {
+	redacted := headers.Clone()
+	for _, headerName := range []string{"Authorization", "Cookie", "Proxy-Authorization", "X-Goog-Api-Key"} {
+		if redacted.Get(headerName) != "" {
+			redacted.Set(headerName, "<redacted>")
+		}
+	}
+	return redacted
 }
 
 // isSameSite reports whether host and siteHost are the same host, or share the

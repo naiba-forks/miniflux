@@ -383,7 +383,7 @@ func (h *greaderHandler) quickAddHandler(w http.ResponseWriter, r *http.Request)
 		slog.String("client_ip", clientIP),
 		slog.String("user_agent", r.UserAgent()),
 		slog.Int64("user_id", userID),
-		slog.String("feed_url", newFeed.FeedURL),
+		slog.String("feed_url", urllib.RedactedURL(newFeed.FeedURL)),
 	)
 
 	response.JSON(w, r, quickAddResponse{
@@ -402,10 +402,10 @@ func getFeed(stream Stream, store *storage.Storage, userID int64) (*model.Feed, 
 	return store.FeedByID(userID, feedID)
 }
 
-// getFeedID returns the ID of a feed stream, and rejects other stream types.
+// getFeedID returns the ID of a feed stream, and rejects invalid feed streams.
 func getFeedID(stream Stream) (int64, error) {
 	feedID, err := strconv.ParseInt(stream.ID, 10, 64)
-	if stream.Type != FeedStream || err != nil {
+	if stream.Type != FeedStream || err != nil || feedID <= 0 {
 		return 0, fmt.Errorf("%w: %s", errInvalidFeedStream, stream)
 	}
 	return feedID, nil
@@ -770,6 +770,10 @@ func (h *greaderHandler) disableTagHandler(w http.ResponseWriter, r *http.Reques
 		response.JSONBadRequest(w, r, fmt.Errorf("googlereader: invalid data in %s", paramStreamID))
 		return
 	}
+	if len(streams) == 0 {
+		response.JSONBadRequest(w, r, fmt.Errorf("googlereader: missing %s parameter", paramStreamID))
+		return
+	}
 
 	titles := make([]string, len(streams))
 	for i, stream := range streams {
@@ -937,7 +941,7 @@ func (h *greaderHandler) fallbackHandler(w http.ResponseWriter, r *http.Request)
 	clientIP := request.ClientIP(r)
 
 	slog.Debug("[GoogleReader] API endpoint not implemented yet",
-		slog.Any("url", r.RequestURI),
+		slog.String("url", r.URL.Path),
 		slog.String("client_ip", clientIP),
 		slog.String("user_agent", r.UserAgent()),
 	)
@@ -1035,19 +1039,7 @@ func (h *greaderHandler) handleReadingListStreamHandler(w http.ResponseWriter, r
 		WithOffset(rm.Offset).
 		WithSorting(model.DefaultSortingOrder, rm.SortDirection)
 
-	for _, s := range rm.ExcludeTargets {
-		switch s.Type {
-		case ReadStream:
-			builder = builder.WithStatuses(model.EntryStatusUnread)
-		default:
-			slog.Warn("[GoogleReader] Unknown ExcludeTargets filter type",
-				slog.String("handler", "handleReadingListStreamHandler"),
-				slog.String("client_ip", clientIP),
-				slog.String("user_agent", r.UserAgent()),
-				slog.Int("filter_type", int(s.Type)),
-			)
-		}
-	}
+	applyStreamFilters(r, builder, rm)
 
 	if rm.StartTime > 0 {
 		builder = builder.AfterPublishedDate(time.Unix(rm.StartTime, 0))
@@ -1071,6 +1063,8 @@ func (h *greaderHandler) handleStarredStreamHandler(w http.ResponseWriter, r *ht
 		WithLimitAndMaximum(rm.Count, model.MaxEntryIDsLimit).
 		WithOffset(rm.Offset).
 		WithSorting(model.DefaultSortingOrder, rm.SortDirection)
+
+	applyStreamFilters(r, builder, rm)
 
 	if rm.StartTime > 0 {
 		builder = builder.AfterPublishedDate(time.Unix(rm.StartTime, 0))
@@ -1096,6 +1090,8 @@ func (h *greaderHandler) handleReadStreamHandler(w http.ResponseWriter, r *http.
 		WithOffset(rm.Offset).
 		WithSorting(model.DefaultSortingOrder, rm.SortDirection)
 
+	applyStreamFilters(r, builder, rm)
+
 	if rm.StartTime > 0 {
 		builder = builder.AfterPublishedDate(time.Unix(rm.StartTime, 0))
 	}
@@ -1111,6 +1107,42 @@ func (h *greaderHandler) handleReadStreamHandler(w http.ResponseWriter, r *http.
 	}
 
 	response.JSON(w, r, streamIDResponse{itemRefs, continuation})
+}
+
+// applyStreamFilters keeps only the items in the states the request includes (it),
+// and drops the items in the states it excludes (xt). Only the read and starred states
+// are supported: other filters are logged and ignored.
+func applyStreamFilters(r *http.Request, builder *storage.EntryQueryBuilder, rm requestModifiers) {
+	for _, s := range rm.ExcludeTargets {
+		switch s.Type {
+		case ReadStream:
+			builder.WithStatuses(model.EntryStatusUnread)
+		case StarredStream:
+			builder.WithStarred(false)
+		default:
+			logIgnoredStreamFilter(r, paramStreamExcludes, s)
+		}
+	}
+
+	for _, s := range rm.FilterTargets {
+		switch s.Type {
+		case ReadStream:
+			builder.WithStatuses(model.EntryStatusRead)
+		case StarredStream:
+			builder.WithStarred(true)
+		default:
+			logIgnoredStreamFilter(r, paramStreamFilters, s)
+		}
+	}
+}
+
+func logIgnoredStreamFilter(r *http.Request, param string, s Stream) {
+	slog.Warn("[GoogleReader] Ignoring unsupported stream filter",
+		slog.String("client_ip", request.ClientIP(r)),
+		slog.String("user_agent", r.UserAgent()),
+		slog.String("param", param),
+		slog.String("stream", s.String()),
+	)
 }
 
 func getItemRefsAndContinuation(builder storage.EntryQueryBuilder, rm requestModifiers) ([]itemRef, int, error) {
@@ -1136,7 +1168,7 @@ func getItemRefsAndContinuation(builder storage.EntryQueryBuilder, rm requestMod
 }
 
 func (h *greaderHandler) handleFeedStreamHandler(w http.ResponseWriter, r *http.Request, rm requestModifiers) {
-	feedID, err := strconv.ParseInt(rm.Streams[0].ID, 10, 64)
+	feedID, err := getFeedID(rm.Streams[0])
 	if err != nil {
 		response.JSONBadRequest(w, r, err)
 		return
@@ -1156,11 +1188,7 @@ func (h *greaderHandler) handleFeedStreamHandler(w http.ResponseWriter, r *http.
 		builder = builder.BeforePublishedDate(time.Unix(rm.StopTime, 0))
 	}
 
-	for _, s := range rm.ExcludeTargets {
-		if s.Type == ReadStream {
-			builder = builder.WithoutStatus(model.EntryStatusRead)
-		}
-	}
+	applyStreamFilters(r, builder, rm)
 
 	itemRefs, continuation, err := getItemRefsAndContinuation(*builder, rm)
 	if err != nil {
@@ -1216,13 +1244,16 @@ func (h *greaderHandler) markAllAsReadHandler(w http.ResponseWriter, r *http.Req
 
 	switch stream.Type {
 	case FeedStream:
-		feedID, err := strconv.ParseInt(stream.ID, 10, 64)
+		feed, err := getFeed(stream, h.store, userID)
 		if err != nil {
-			response.JSONBadRequest(w, r, err)
+			sendErrorResponse(w, r, err)
 			return
 		}
-		err = h.store.MarkFeedAsRead(userID, feedID, before)
-		if err != nil {
+		if feed == nil {
+			response.JSONNotFound(w, r)
+			return
+		}
+		if err := h.store.MarkFeedAsRead(userID, feed.ID, before); err != nil {
 			response.JSONServerError(w, r, err)
 			return
 		}
@@ -1245,23 +1276,28 @@ func (h *greaderHandler) markAllAsReadHandler(w http.ResponseWriter, r *http.Req
 			response.JSONServerError(w, r, err)
 			return
 		}
+	default:
+		response.JSONBadRequest(w, r, fmt.Errorf("googlereader: unsupported stream for mark-all-as-read: %s", stream))
+		return
 	}
 
 	response.Text(w, r, "OK")
 }
 
+// checkAndSimplifyTags returns the read and starred states requested by the added and removed tags.
+// kept-unread is stored as ReadStream=false, so a=read&r=kept-unread both mean read and are accepted.
+// Tags are rejected only when they ask for opposite states, like a=read&r=read.
 func checkAndSimplifyTags(addTags []Stream, removeTags []Stream) (map[StreamType]bool, error) {
 	tags := make(map[StreamType]bool)
 	for _, s := range addTags {
 		switch s.Type {
 		case ReadStream:
-			// kept-unread is stored as ReadStream=false.
 			if read, ok := tags[ReadStream]; ok && !read {
 				return nil, errSimultaneously
 			}
 			tags[ReadStream] = true
 		case KeptUnreadStream:
-			if _, ok := tags[ReadStream]; ok {
+			if read, ok := tags[ReadStream]; ok && read {
 				return nil, errSimultaneously
 			}
 			tags[ReadStream] = false
@@ -1276,17 +1312,17 @@ func checkAndSimplifyTags(addTags []Stream, removeTags []Stream) (map[StreamType
 	for _, s := range removeTags {
 		switch s.Type {
 		case ReadStream:
-			if _, ok := tags[ReadStream]; ok {
+			if read, ok := tags[ReadStream]; ok && read {
 				return nil, errSimultaneously
 			}
 			tags[ReadStream] = false
 		case KeptUnreadStream:
-			if _, ok := tags[ReadStream]; ok {
+			if read, ok := tags[ReadStream]; ok && !read {
 				return nil, errSimultaneously
 			}
 			tags[ReadStream] = true
 		case StarredStream:
-			if _, ok := tags[StarredStream]; ok {
+			if starred, ok := tags[StarredStream]; ok && starred {
 				return nil, fmt.Errorf("googlereader: %s should not be supplied for add and remove simultaneously", starredStreamSuffix)
 			}
 			tags[StarredStream] = false
