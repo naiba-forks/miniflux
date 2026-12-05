@@ -1,0 +1,132 @@
+{{ define "ai_item_attributes" }}{{ with . }} data-ai-entry="1"{{ if .IsDeal }} data-ai-deal="1"{{ end }}{{ if .Exploration }} data-ai-exploration="1"{{ end }}{{ end }}{{ end }}
+
+{{ define "ai_entry_insight" }}
+{{ with .insight }}
+<div class="ai-insight" dir="auto">
+    {{ if .Exploration }}
+    <span class="ai-badge ai-badge-exploration" title="{{ t "ai.exploration_hint" }}">{{ t "ai.exploration_label" }}</span>
+    {{ end }}
+    {{ if .Deal }}{{ template "ai_deal_card" .Deal }}{{ end }}
+    <p class="ai-insight-summary">{{ .Analysis.Summary }}</p>
+    {{ if .Analysis.KeyPoints }}
+    <ul class="ai-key-points">
+        {{ range .Analysis.KeyPoints }}<li>{{ . }}</li>{{ end }}
+    </ul>
+    {{ end }}
+    {{ if .ClusterMembers }}
+    <details class="ai-cluster">
+        <summary>{{ plural "ai.cluster_other_sources" (len .ClusterMembers) (len .ClusterMembers) }}</summary>
+        <ul>
+            {{ range .ClusterMembers }}
+            <li data-ai-cluster-member-id="{{ .EntryID }}">
+                <a href="{{ .URL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>
+                <span class="ai-muted">— {{ .FeedTitle }}</span>
+                <button type="button" class="ai-link-button" data-ai-cluster-split="{{ .EntryID }}">{{ t "ai.cluster_split" }}</button>
+            </li>
+            {{ end }}
+        </ul>
+    </details>
+    {{ end }}
+    <div class="ai-insight-actions">
+        <button type="button"
+            class="ai-thumb-down{{ if .ThumbedDown }} ai-thumb-down-active{{ end }}"
+            data-ai-thumb-down="{{ .EntryID }}"
+            data-ai-event="{{ if .IsDeal }}deal_feedback{{ else }}thumb_down{{ end }}"
+            aria-pressed="{{ if .ThumbedDown }}true{{ else }}false{{ end }}"
+            data-label-default="{{ t "ai.thumb_down" }}"
+            data-label-active="{{ if .IsDeal }}{{ t "ai.thumb_down_recorded" }}{{ else }}{{ t "ai.thumb_down_undo" }}{{ end }}"
+            title="{{ t "ai.thumb_down_hint" }}">👎 <span class="ai-thumb-down-label">{{ if .ThumbedDown }}{{ if .IsDeal }}{{ t "ai.thumb_down_recorded" }}{{ else }}{{ t "ai.thumb_down_undo" }}{{ end }}{{ else }}{{ t "ai.thumb_down" }}{{ end }}</span></button>
+        <span class="ai-reason-picker initially-hidden" role="group" aria-label="{{ t "ai.thumb_down_reason" }}">
+            {{ if .IsDeal }}
+            <button type="button" data-ai-reason="not_worth">{{ t "ai.deal_reason.not_worth" }}</button>
+            <button type="button" data-ai-reason="not_needed">{{ t "ai.deal_reason.not_needed" }}</button>
+            <button type="button" data-ai-reason="duplicate">{{ t "ai.deal_reason.duplicate" }}</button>
+            {{ else }}
+            <button type="button" data-ai-reason="clickbait">{{ t "ai.reason.clickbait" }}</button>
+            <button type="button" data-ai-reason="poor_writing">{{ t "ai.reason.poor_writing" }}</button>
+            <button type="button" data-ai-reason="duplicate">{{ t "ai.reason.duplicate" }}</button>
+            <button type="button" data-ai-reason="promotional">{{ t "ai.reason.promotional" }}</button>
+            <button type="button" data-ai-reason="not_interested">{{ t "ai.reason.not_interested" }}</button>
+            {{ end }}
+        </span>
+        {{ if and (not .IsDeal) .Reasons }}
+        <details class="ai-why">
+            <summary>{{ t "ai.why" }} · {{ printf "%.0f" (aiPercent .PReject) }}%</summary>
+            <ul>
+                {{ range .Reasons }}
+                <li class="{{ if gt .Value 0.0 }}ai-reason-positive{{ else }}ai-reason-negative{{ end }}">{{ t (printf "ai.feature.%s" .Feature) }} {{ printf "%+.1f" .Value }}</li>
+                {{ end }}
+            </ul>
+        </details>
+        {{ end }}
+    </div>
+</div>
+{{ end }}
+{{ end }}
+
+{{ define "ai_deal_card" }}
+<div class="ai-deal-card{{ if .Expired }} ai-deal-expired{{ end }}">
+    <div class="ai-deal-header">
+        <span class="ai-badge">{{ .CategoryName }}</span>
+        <strong class="ai-deal-price">{{ aiMoney .Price.Amount .Price.Currency }}</strong>
+        {{ if and .ComparableInBase (ne .BaseCurrency "") }}
+        <span class="ai-muted">≈ {{ aiMoney .ComparablePrice .BaseCurrency }} {{ if eq .CategoryKey "vps" }}{{ t "ai.deal_per_year" }}{{ end }}</span>
+        {{ end }}
+        {{ if .MatchedWatches }}
+        <span class="ai-badge ai-badge-watch">🎯 {{ range $i, $w := .MatchedWatches }}{{ if $i }}; {{ end }}{{ $w }}{{ end }}</span>
+        {{ end }}
+    </div>
+    {{ if .Fields }}
+    <dl class="ai-deal-fields">
+        {{ range .Fields }}<div><dt>{{ .Label }}</dt><dd>{{ .Value }}</dd></div>{{ end }}
+    </dl>
+    {{ end }}
+    <p class="ai-deal-valuation">
+        {{ if .Valuation.Sufficient }}
+            {{ if gt .Valuation.DiscountVsMedian 0.0 }}
+            {{ t "ai.deal_cheaper_than_median" (printf "%.0f" (aiPercent .Valuation.DiscountVsMedian)) .Valuation.SampleCount }}
+            {{ else }}
+            {{ t "ai.deal_pricier_than_median" (printf "%.0f" (aiPercent (aiNegate .Valuation.DiscountVsMedian))) .Valuation.SampleCount }}
+            {{ end }}
+        {{ else }}
+            {{ t "ai.deal_insufficient_samples" .Valuation.SampleCount }}
+        {{ end }}
+        {{ if .FXDate }}<span class="ai-muted">· {{ t "ai.deal_fx_date" (.FXDate.Format "2006-01-02") }}</span>{{ end }}
+        {{ if .ExpiresAt }}<span class="ai-muted">· {{ if .Expired }}{{ t "ai.deal_expired" }}{{ else }}{{ t "ai.deal_expires" (.ExpiresAt.Format "2006-01-02") }}{{ end }}</span>{{ end }}
+        {{ if gt .DuplicateCount 0 }}<span class="ai-muted">· {{ plural "ai.deal_duplicates" .DuplicateCount .DuplicateCount }}</span>{{ end }}
+    </p>
+</div>
+{{ end }}
+
+{{ define "ai_folded_section" }}
+{{ if .ai.Folded }}
+<details class="ai-folded-section" data-ai-folded-section>
+    <summary>{{ plural "ai.folded_count" .ai.FoldedTotal .ai.FoldedTotal }}</summary>
+    <ul class="ai-folded-list">
+        {{ range .ai.Folded }}
+        {{ $insight := index $.ai.Insights .ID }}
+        <li class="ai-folded-row" data-ai-folded-id="{{ .ID }}">
+            <a href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
+            <span class="ai-muted">— {{ .Feed.Title }}</span>
+            {{ with $insight }}
+            <span class="ai-fold-reasons">{{ range $i, $r := .Reasons }}{{ if and (lt $i 2) (gt $r.Value 0.0) }}<span class="ai-badge ai-badge-reason">{{ t (printf "ai.feature.%s" $r.Feature) }}</span>{{ end }}{{ end }}</span>
+            {{ if .Analysis.Summary }}<p class="ai-folded-summary">{{ .Analysis.Summary }}</p>{{ end }}
+            {{ end }}
+            <button type="button" class="ai-link-button" data-ai-unfold="{{ .ID }}">{{ t "ai.unfold_correction" }}</button>
+        </li>
+        {{ end }}
+    </ul>
+    {{ if gt .ai.FoldedTotal (len .ai.Folded) }}<p class="ai-muted">{{ t "ai.folded_more" (len .ai.Folded) }}</p>{{ end }}
+</details>
+{{ end }}
+{{ if .ai.ClusterMemberIDs }}<span class="initially-hidden" data-ai-cluster-members="{{ range $i, $id := .ai.ClusterMemberIDs }}{{ if $i }},{{ end }}{{ $id }}{{ end }}"></span>{{ end }}
+{{ end }}
+
+{{ define "ai_health_banner" }}
+{{ if and .Configured (not .Healthy) }}
+<div class="alert alert-error ai-health-banner" role="alert">
+    <strong>{{ t "page.ai_digest.health_unhealthy" }}</strong>
+    <ul>{{ range .Problems }}<li>{{ t . }}</li>{{ end }}</ul>
+</div>
+{{ end }}
+{{ end }}

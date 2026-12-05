@@ -263,7 +263,7 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request) {
 
 	redirectURL := request.QueryStringParam(r, "redirect_url", "")
 	if !urllib.IsRelativePath(redirectURL) {
-		redirectURL = h.basePath + "/" + user.DefaultHomePage
+		redirectURL = homePagePath(h.store, h.basePath, user)
 	}
 	response.JSON(w, r, map[string]string{"redirect": redirectURL})
 }

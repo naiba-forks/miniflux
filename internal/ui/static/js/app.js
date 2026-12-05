@@ -590,10 +590,16 @@ function markPageAsReadAction() {
     if (items.length === 0) return;
 
     const entryIDs = items.map((element) => parseInt(element.dataset.id, 10));
+    const aiSeen = buildAISeenContext(items);
+    if (aiSeen) {
+        entryIDs.push(...aiSeen.folded_entry_ids, ...aiSeen.failed_entry_ids, ...aiSeen.cluster_member_ids);
+    }
 
     // Batch DOM writes after all reads
     items.forEach((element) => element.classList.add("item-status-read"));
 
+    // aiSeen must be sent with the status change: without it the server
+    // marks entries read but records no "seen" feedback for the ranking.
     updateEntriesStatus(entryIDs, "read", () => {
         const element = document.querySelector(":is(a, button)[data-action=markPageAsRead]");
         const showOnlyUnread = element?.dataset.showOnlyUnread || false;
@@ -603,7 +609,7 @@ function markPageAsReadAction() {
         } else {
             goToPage("next", true);
         }
-    });
+    }, aiSeen);
 }
 
 /**
@@ -651,6 +657,9 @@ function toggleEntryStatus(element, toasting) {
 
     setButtonToLoadingState(buttonElement);
 
+    // Marking one AI-ranked list item as read means it was seen and judged.
+    const aiSeen = newStatus === "read" && isListView() && element.dataset.aiEntry ? buildAISeenContext([element], "single") : null;
+
     updateEntriesStatus([entryID], newStatus, () => {
         setReadStatusButtonState(buttonElement, newStatus);
 
@@ -663,7 +672,7 @@ function toggleEntryStatus(element, toasting) {
         if (isListView() && getVisibleEntries().length === 0) {
             window.location.reload();
         }
-    });
+    }, aiSeen);
 }
 
 /**
@@ -699,9 +708,13 @@ function handleRefreshAllFeedsAction() {
  * @param {Array<number>} entryIDs - The IDs of the entries to update.
  * @param {string} status - The new status to set for the entries (e.g., "read", "unread").
  */
-function updateEntriesStatus(entryIDs, status, callback) {
+function updateEntriesStatus(entryIDs, status, callback, aiSeen = null) {
     const url = document.body.dataset.entriesStatusUrl;
-    sendPOSTRequest(url, { entry_ids: entryIDs, status: status }).then((resp) => {
+    const body = { entry_ids: entryIDs, status: status };
+    if (aiSeen) {
+        body.ai_seen = aiSeen;
+    }
+    sendPOSTRequest(url, body).then((resp) => {
         resp.json().then(count => {
             if (callback) {
                 callback(resp);
@@ -1239,6 +1252,7 @@ function initializeKeyboardShortcuts() {
     keyboardHandler.on("s", () => handleSaveEntryAction());
     keyboardHandler.on("d", handleFetchOriginalContentAction);
     keyboardHandler.on("f", () => handleStarAction());
+    keyboardHandler.on("x", handleAIThumbDownShortcut);
 
     // Feed actions
     keyboardHandler.on("F", goToFeedPage);
@@ -1602,6 +1616,311 @@ function initializeAITestConnection() {
     });
 }
 /**
+ * Generate an idempotency key for AI feedback requests.
+ *
+ * @returns {string}
+ */
+function aiRequestID() {
+    if (window.crypto?.randomUUID) {
+        return window.crypto.randomUUID();
+    }
+    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+/**
+ * Build the "seen" context of AI-ranked lists. Only the visible items are
+ * judged by the user; folded (unless the section was opened), failed and
+ * cluster duplicate entries are only marked as read.
+ *
+ * @param {Element[]} items Visible list items being marked as read.
+ * @param {string} source "page" or "single".
+ * @returns {Object|null}
+ */
+function buildAISeenContext(items, source = "page") {
+    const container = document.querySelector(".items[data-ai-page]");
+    if (!container) return null;
+
+    const ids = (selector, attribute) => [...document.querySelectorAll(selector)].map((element) => parseInt(element.getAttribute(attribute), 10)).filter((id) => id > 0);
+    const foldedSection = document.querySelector("[data-ai-folded-section]");
+    const clusterMembers = document.querySelector("[data-ai-cluster-members]");
+    const single = source === "single";
+
+    return {
+        source: source,
+        request_id: aiRequestID(),
+        page: container.dataset.aiPage,
+        folded_entry_ids: single ? [] : ids("[data-ai-folded-id]", "data-ai-folded-id"),
+        folded_expanded: !single && Boolean(foldedSection?.open),
+        failed_entry_ids: single ? [] : ids("[data-ai-failed-id]", "data-ai-failed-id"),
+        cluster_member_ids: single || !clusterMembers ? [] : clusterMembers.dataset.aiClusterMembers.split(",").map((id) => parseInt(id, 10)).filter((id) => id > 0),
+        exploration_entry_ids: items.filter((item) => item.dataset.aiExploration).map((item) => parseInt(item.dataset.id, 10)),
+    };
+}
+
+/**
+ * Send AI feedback events. Each event carries its own request ID so
+ * retries are deduplicated by the server.
+ *
+ * @param {Array<Object>} events
+ * @param {boolean} keepalive Use keepalive for events sent while navigating away.
+ * @returns {Promise<Response>}
+ */
+function sendAIFeedback(events, keepalive = false) {
+    const url = document.body.dataset.aiFeedbackUrl;
+    const payload = events.map((event) => ({ request_id: aiRequestID(), ...event }));
+    return fetch(url, {
+        method: "POST",
+        keepalive: keepalive,
+        headers: {
+            "Content-Type": "application/json",
+            "X-Csrf-Token": document.body.dataset.csrfToken || "",
+        },
+        body: JSON.stringify(payload),
+    }).then((response) => {
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        return response;
+    });
+}
+
+function aiDisplayContext(element) {
+    const page = document.querySelector(".items[data-ai-page]")?.dataset.aiPage || "";
+    const item = element.closest(".item");
+    return {
+        page: page,
+        folded: Boolean(element.closest("[data-ai-folded-section]")),
+        exploration: Boolean(item?.dataset.aiExploration),
+    };
+}
+
+/**
+ * Toggle the thumb-down state of an item and show the reason picker.
+ *
+ * @param {Element} button
+ */
+function handleAIThumbDown(button) {
+    const entryID = parseInt(button.dataset.aiThumbDown, 10);
+    const eventType = button.dataset.aiEvent;
+    const picker = button.parentElement.querySelector(".ai-reason-picker");
+    const label = button.querySelector(".ai-thumb-down-label");
+    const active = button.getAttribute("aria-pressed") === "true";
+
+    if (active) {
+        if (eventType !== "thumb_down") return;
+        sendAIFeedback([{ entry_id: entryID, event_type: "thumb_down_revoked", context: aiDisplayContext(button) }]).then(() => {
+            button.setAttribute("aria-pressed", "false");
+            button.classList.remove("ai-thumb-down-active");
+            picker?.classList.add("initially-hidden");
+            if (label) label.textContent = button.dataset.labelDefault;
+        });
+        return;
+    }
+
+    sendAIFeedback([{ entry_id: entryID, event_type: eventType, context: aiDisplayContext(button) }]).then(() => {
+        button.setAttribute("aria-pressed", "true");
+        button.classList.add("ai-thumb-down-active");
+        if (label) label.textContent = button.dataset.labelActive;
+        picker?.classList.remove("initially-hidden");
+    }).catch((error) => showToastNotification("read", error.message));
+}
+
+/**
+ * Record the reason of a thumb-down (a later event with the same type).
+ *
+ * @param {Element} reasonButton
+ */
+function handleAIThumbDownReason(reasonButton) {
+    const picker = reasonButton.closest(".ai-reason-picker");
+    const button = picker.parentElement.querySelector("[data-ai-thumb-down]");
+    const entryID = parseInt(button.dataset.aiThumbDown, 10);
+    sendAIFeedback([{ entry_id: entryID, event_type: button.dataset.aiEvent, reason: reasonButton.dataset.aiReason, context: aiDisplayContext(button) }]).then(() => {
+        picker.classList.add("initially-hidden");
+        button.title = reasonButton.textContent;
+    }).catch((error) => showToastNotification("read", error.message));
+}
+
+/**
+ * Keyboard shortcut: thumb-down the current item.
+ */
+function handleAIThumbDownShortcut() {
+    const button = document.querySelector(".current-item [data-ai-thumb-down]");
+    if (button) handleAIThumbDown(button);
+}
+
+function initializeAIRankingHandlers() {
+    if (!document.body.dataset.aiFeedbackUrl) return;
+
+    onClick("button[data-ai-thumb-down]", (event) => handleAIThumbDown(event.target.closest("button")));
+    onClick(".ai-reason-picker button[data-ai-reason]", (event) => handleAIThumbDownReason(event.target));
+
+    onClick("button[data-ai-unfold]", (event) => {
+        const button = event.target;
+        const entryID = parseInt(button.dataset.aiUnfold, 10);
+        sendAIFeedback([{ entry_id: entryID, event_type: "unfold_correction", context: aiDisplayContext(button) }]).then(() => {
+            button.disabled = true;
+            button.closest(".ai-folded-row")?.classList.add("ai-folded-row-corrected");
+        }).catch((error) => showToastNotification("read", error.message));
+    });
+
+    onClick("button[data-ai-cluster-split]", (event) => {
+        const button = event.target;
+        const entryID = parseInt(button.dataset.aiClusterSplit, 10);
+        sendAIFeedback([{ entry_id: entryID, event_type: "cluster_split", context: aiDisplayContext(button) }]).then(() => {
+            button.closest("li")?.remove();
+        }).catch((error) => showToastNotification("read", error.message));
+    });
+
+    // Opening an article from an AI-ranked list is a strong "wanted" signal.
+    const recordOpened = (event) => {
+        const item = event.target.closest(".items[data-ai-page] .item[data-ai-entry]");
+        if (!item) return;
+        if (!event.target.closest(".item-title a, a[data-original-link='true']")) return;
+        sendAIFeedback([{ entry_id: parseInt(item.dataset.id, 10), event_type: "opened", context: aiDisplayContext(item) }], true).catch(() => {});
+    };
+    document.addEventListener("click", recordOpened, true);
+    document.addEventListener("auxclick", (event) => { if (event.button === 1) recordOpened(event); }, true);
+}
+
+/**
+ * POST JSON and return the decoded body, throwing the server error message.
+ *
+ * @param {string} url
+ * @param {Object} body
+ * @returns {Promise<Object>}
+ */
+async function postAIJSON(url, body) {
+    const response = await sendPOSTRequest(url, body);
+    let data = null;
+    try {
+        data = await response.json();
+    } catch (_) {
+        // Fall back to the status below.
+    }
+    if (!response.ok) {
+        throw new Error(data?.error_message || `HTTP ${response.status}`);
+    }
+    return data;
+}
+
+function showAIResult(element, message, success) {
+    element.textContent = message;
+    element.className = success ? "alert alert-success" : "alert alert-error";
+}
+
+/**
+ * Wire an asynchronous button: loading label, result message, re-enable.
+ */
+function bindAIAsyncButton(buttonID, resultID, action) {
+    const button = document.getElementById(buttonID);
+    const result = document.getElementById(resultID);
+    if (!button || !result) return;
+    button.addEventListener("click", async () => {
+        const label = button.textContent;
+        button.disabled = true;
+        button.textContent = button.dataset.labelLoading || label;
+        try {
+            const message = await action(button);
+            if (message) showAIResult(result, message, true);
+        } catch (error) {
+            showAIResult(result, error.message, false);
+        } finally {
+            button.disabled = false;
+            button.textContent = label;
+        }
+    });
+}
+
+function initializeAISettingsPage() {
+    bindAIAsyncButton("ai-embedding-test", "ai-embedding-test-result", async (button) => {
+        const data = await postAIJSON(button.dataset.url, {
+            url: document.getElementById("form-embedding-url").value,
+            model: document.getElementById("form-embedding-model").value,
+            api_key: document.getElementById("form-embedding-key").value,
+        });
+        return `${button.dataset.labelSuccess} (${data.dimensions})`;
+    });
+
+    bindAIAsyncButton("ai-profile-regenerate", "ai-profile-result", async (button) => {
+        const data = await postAIJSON(button.dataset.url, {});
+        document.getElementById("ai-interest-profile").value = data.profile;
+        return "✓";
+    });
+
+    bindAIAsyncButton("ai-retrain", "ai-retrain-result", async (button) => {
+        const data = await postAIJSON(button.dataset.url, {});
+        return data.trained ? `✓ v${data.version}` : "—";
+    });
+
+    bindAIAsyncButton("ai-category-draft", "ai-category-result", async (button) => {
+        const draft = await postAIJSON(button.dataset.url, { text: document.getElementById("ai-category-description").value });
+        document.getElementById("ai-category-draft-json").value = JSON.stringify(draft, null, 2);
+        document.getElementById("ai-category-draft-box").classList.remove("initially-hidden");
+        return "";
+    });
+
+    bindAIAsyncButton("ai-category-save", "ai-category-result", async (button) => {
+        const definition = JSON.parse(document.getElementById("ai-category-draft-json").value);
+        await postAIJSON(button.dataset.url, definition);
+        window.location.reload();
+        return "✓";
+    });
+
+    bindAIAsyncButton("ai-watch-parse", "ai-watch-result", async (button) => {
+        const watch = await postAIJSON(button.dataset.url, { text: document.getElementById("ai-watch-text").value });
+        document.getElementById("ai-watch-draft-json").value = JSON.stringify(watch, null, 2);
+        document.getElementById("ai-watch-draft-box").classList.remove("initially-hidden");
+        return "";
+    });
+
+    bindAIAsyncButton("ai-watch-save", "ai-watch-result", async (button) => {
+        const watch = JSON.parse(document.getElementById("ai-watch-draft-json").value);
+        await postAIJSON(button.dataset.url, watch);
+        window.location.reload();
+        return "✓";
+    });
+}
+
+/**
+ * Integration page: send a test notification with the form values as they
+ * are on screen, including unsaved changes.
+ */
+function initializeAIPushTestButtons() {
+    document.querySelectorAll("button[data-ai-push-test]").forEach((button) => {
+        button.addEventListener("click", async () => {
+            const result = button.parentElement.querySelector(".ai-push-test-result");
+            const formData = new FormData(button.closest("form"));
+            formData.append("ai_push_test_channel", button.dataset.aiPushTest);
+            const label = button.textContent;
+            button.disabled = true;
+            button.textContent = button.dataset.labelLoading;
+            try {
+                const response = await fetch(button.dataset.url, {
+                    method: "POST",
+                    headers: { "X-Csrf-Token": document.body.dataset.csrfToken || "" },
+                    body: formData,
+                });
+                if (!response.ok) {
+                    let message = `HTTP ${response.status}`;
+                    try {
+                        message = (await response.json()).error_message || message;
+                    } catch (_) {
+                        // Keep the HTTP status fallback.
+                    }
+                    throw new Error(message);
+                }
+                showAIResult(result, button.dataset.labelSuccess, true);
+            } catch (error) {
+                showAIResult(result, error.message, false);
+            } finally {
+                button.disabled = false;
+                button.textContent = label;
+            }
+        });
+    });
+}
+
+/**
  * Initialize click handlers for various UI elements.
  */
 function initializeClickHandlers() {
@@ -1654,6 +1973,9 @@ initializeAIDigestPageSummary();
 initializeReadAloudButton();
 initializeBackfillStatusPolling();
 initializeAITestConnection();
+initializeAIRankingHandlers();
+initializeAISettingsPage();
+initializeAIPushTestButtons();
 
 // Reload the page if it was restored from the back-forward cache and mark entries as read is enabled.
 window.addEventListener("pageshow", (event) => {

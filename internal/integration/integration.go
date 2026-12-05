@@ -7,9 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"time"
 
-	"miniflux.app/v2/internal/integration/ai"
 	"miniflux.app/v2/internal/integration/apprise"
 	"miniflux.app/v2/internal/integration/archiveorg"
 	"miniflux.app/v2/internal/integration/betula"
@@ -738,70 +736,58 @@ func PushEntries(feed *model.Feed, entries model.Entries, userIntegrations *mode
 	}
 }
 
-// SummarizeEntries generates AI summaries for new entries asynchronously.
-// It skips entries that already have a summary to avoid wasting tokens.
+// SummarizeEntries analyzes and ranks new entries asynchronously.
+// Entries that already have an analysis are skipped to avoid wasting tokens.
 // This function is called in the same goroutine as PushEntries (already async).
 func SummarizeEntries(store *storage.Storage, entries model.Entries, userIntegrations *model.Integration, language string) {
-	if !userIntegrations.AIEnabled {
+	if !aiIntegrationComplete(userIntegrations) {
+		return
+	}
+	pending, err := entriesWithoutAIAnalysis(store, userIntegrations.UserID, entries)
+	if err != nil {
+		slog.Error("Unable to check AI analysis state", slog.Int64("user_id", userIntegrations.UserID), slog.Any("error", err))
+		return
+	}
+	if len(pending) == 0 || !tryStartAIProcessing(userIntegrations.UserID, AIProcessingModeAutomatic, len(pending)) {
 		return
 	}
 
-	if userIntegrations.AIProviderURL == "" || userIntegrations.AIAPIKey == "" || userIntegrations.AIModel == "" {
+	processor, err := newAIEntryProcessor(store, userIntegrations, language, false)
+	if err != nil {
+		recordAIProcessingFailure(userIntegrations.UserID, err)
+		finishAIProcessing(userIntegrations.UserID, AIProcessingStatusFailed, err)
 		return
 	}
-	if len(entries) == 0 || !tryStartAIProcessing(userIntegrations.UserID, AIProcessingModeAutomatic, len(entries)) {
-		return
-	}
+	_, processErr := processAIEntries(store, processor, pending, nil)
+	finishAIProcessingFromState(userIntegrations.UserID, processErr)
+}
 
-	client := ai.NewClient(
-		userIntegrations.AIProviderURL,
-		userIntegrations.AIAPIKey,
-		userIntegrations.AIModel,
-	)
-
-	consecutiveErrors := 0
+// entriesWithoutAIAnalysis filters out entries that were already analyzed.
+func entriesWithoutAIAnalysis(store *storage.Storage, userID int64, entries model.Entries) (model.Entries, error) {
+	ids := make([]int64, 0, len(entries))
 	for _, entry := range entries {
-		setAIProcessingCurrentEntry(userIntegrations.UserID, entry.ID, entry.Title)
-		result, err := client.SummarizeEntry(entry.Title, entry.Content, entry.AISummary, language)
-		if err != nil {
-			consecutiveErrors++
-			recordEntryAISummaryFailure(store, userIntegrations.UserID, entry.ID, err)
-			slog.Error("Unable to generate AI summary",
-				slog.Int64("user_id", userIntegrations.UserID),
-				slog.Int64("entry_id", entry.ID),
-				slog.String("entry_url", entry.URL),
-				slog.Any("error", err),
-			)
-			if consecutiveErrors >= model.MaxAISummaryFailures {
-				break
-			}
-			continue
-		}
-
-		// result is nil when entry already has a summary (skipped to save tokens)
-		if result == nil {
-			continue
-		}
-		consecutiveErrors = 0
-
-		now := time.Now()
-		entry.AISummary = result.Summary
-		entry.AIScore = result.Score
-		entry.AISummarizedAt = &now
-
-		if err := store.UpdateEntryAISummary(entry); err != nil {
-			recordEntryAISummaryFailure(store, userIntegrations.UserID, entry.ID, err)
-			slog.Error("Unable to save AI summary",
-				slog.Int64("user_id", userIntegrations.UserID),
-				slog.Int64("entry_id", entry.ID),
-				slog.Any("error", err),
-			)
-			continue
-		}
-		recordAIProcessingSuccess(userIntegrations.UserID)
+		ids = append(ids, entry.ID)
 	}
+	existing, err := store.EntryAIAnalyses(userID, ids)
+	if err != nil {
+		return nil, err
+	}
+	pending := make(model.Entries, 0, len(entries))
+	for _, entry := range entries {
+		if _, done := existing[entry.ID]; !done {
+			pending = append(pending, entry)
+		}
+	}
+	return pending, nil
+}
 
-	state, _ := GetAIProcessingState(userIntegrations.UserID)
+// finishAIProcessingFromState sets the final status from the counters.
+func finishAIProcessingFromState(userID int64, processErr error) {
+	if errors.Is(processErr, errAIProcessingStopped) {
+		finishAIProcessing(userID, AIProcessingStatusStopped, nil)
+		return
+	}
+	state, _ := GetAIProcessingState(userID)
 	status := AIProcessingStatusCompleted
 	if state.Failed > 0 {
 		status = AIProcessingStatusCompletedWithErrors
@@ -809,7 +795,10 @@ func SummarizeEntries(store *storage.Storage, entries model.Entries, userIntegra
 			status = AIProcessingStatusFailed
 		}
 	}
-	finishAIProcessing(userIntegrations.UserID, status, nil)
+	if processErr != nil {
+		status = AIProcessingStatusFailed
+	}
+	finishAIProcessing(userID, status, processErr)
 }
 
 func recordEntryAISummaryFailure(store *storage.Storage, userID, entryID int64, processingErr error) {
@@ -860,196 +849,35 @@ func isBackfillStopped(userID int64) bool {
 	return stopped
 }
 
-// BackfillAISummaries scans entries without AI summaries and generates them in the background.
+// BackfillAISummaries analyzes unread entries that have no analysis yet.
 // This is triggered manually when a user configures AI after articles already exist.
-// It runs as a goroutine to avoid blocking the UI — progress is logged.
-// On persistent errors (e.g. 401 invalid key), it aborts early to avoid infinite loops.
 // Callers must check IsBackfillRunning() before launching to avoid duplicate goroutines.
 func BackfillAISummaries(store *storage.Storage, userID int64, userIntegrations *model.Integration, language string) {
-	// Mark this user's backfill as active; clear on exit.
-	if _, alreadyRunning := activeBackfills.LoadOrStore(userID, true); alreadyRunning {
-		return
-	}
-	defer activeBackfills.Delete(userID)
-	backfillStopSignals.Delete(userID)
-	if !tryStartAIProcessing(userID, AIProcessingModeBackfill, 0) {
-		return
-	}
-	if !userIntegrations.AIEnabled {
-		err := errors.New("AI integration is disabled")
-		recordAIProcessingFailure(userID, err)
-		finishAIProcessing(userID, AIProcessingStatusFailed, err)
-		return
-	}
-	if userIntegrations.AIProviderURL == "" || userIntegrations.AIAPIKey == "" || userIntegrations.AIModel == "" {
-		err := errors.New("AI integration is incomplete")
-		recordAIProcessingFailure(userID, err)
-		finishAIProcessing(userID, AIProcessingStatusFailed, err)
-		return
-	}
-	if err := store.ResetEntryAISummaryFailures(userID); err != nil {
-		recordAIProcessingFailure(userID, err)
-		finishAIProcessing(userID, AIProcessingStatusFailed, err)
-		return
-	}
-
-	total, err := countAIProcessingEntries(store, userID, false)
-	if err != nil {
-		recordAIProcessingFailure(userID, err)
-		finishAIProcessing(userID, AIProcessingStatusFailed, err)
-		return
-	}
-	setAIProcessingTotal(userID, total)
-
-	// Re-read integration config each batch to pick up key changes made while backfill is running.
-	// Process in batches of 50 to avoid memory pressure on large backlogs.
-	const batchSize = 50
-	totalProcessed := 0
-	consecutiveErrors := 0
-
-	for {
-		// Check if a stop signal has been received.
-		if isBackfillStopped(userID) {
-			slog.Info("AI backfill: stopped by user request",
-				slog.Int64("user_id", userID),
-				slog.Int("total_processed", totalProcessed),
-			)
-			finishAIProcessing(userID, AIProcessingStatusStopped, nil)
-			return
-		}
-		// Re-read integration config to pick up any key/URL changes made during backfill.
-		freshIntegrations, err := store.Integration(userID)
-		if err != nil {
-			slog.Error("AI backfill: failed to reload integration config",
-				slog.Int64("user_id", userID),
-				slog.Any("error", err),
-			)
-			recordAIProcessingFailure(userID, err)
-			finishAIProcessing(userID, AIProcessingStatusFailed, err)
-			return
-		}
-
-		if !freshIntegrations.AIEnabled || freshIntegrations.AIProviderURL == "" || freshIntegrations.AIAPIKey == "" || freshIntegrations.AIModel == "" {
-			slog.Info("AI backfill: AI integration disabled or incomplete, stopping",
-				slog.Int64("user_id", userID),
-			)
-			err := errors.New("AI integration was disabled or is incomplete")
-			recordAIProcessingFailure(userID, err)
-			finishAIProcessing(userID, AIProcessingStatusFailed, err)
-			return
-		}
-
-		client := ai.NewClient(
-			freshIntegrations.AIProviderURL,
-			freshIntegrations.AIAPIKey,
-			freshIntegrations.AIModel,
-		)
-
-		entryBuilder := store.NewEntryQueryBuilder(userID)
-		entryBuilder.WithStatuses(model.EntryStatusUnread)
-		entryBuilder.WithoutAISummary()
-		entryBuilder.WithGloballyVisible()
-		entryBuilder.WithSorting("published_at", "desc")
-		entryBuilder.WithLimit(batchSize)
-		entries, err := entryBuilder.GetEntries()
-		if err != nil {
-			slog.Error("AI backfill: failed to query unsummarized entries",
-				slog.Int64("user_id", userID),
-				slog.Any("error", err),
-			)
-			recordAIProcessingFailure(userID, err)
-			finishAIProcessing(userID, AIProcessingStatusFailed, err)
-			return
-		}
-
-		if len(entries) == 0 {
-			break
-		}
-
-		for _, entry := range entries {
-			setAIProcessingCurrentEntry(userID, entry.ID, entry.Title)
-			result, err := client.SummarizeEntry(entry.Title, entry.Content, entry.AISummary, language)
-			if err != nil {
-				consecutiveErrors++
-				recordEntryAISummaryFailure(store, userID, entry.ID, err)
-				slog.Warn("AI backfill: failed to summarize entry",
-					slog.Int64("user_id", userID),
-					slog.Int64("entry_id", entry.ID),
-					slog.String("entry_url", entry.URL),
-					slog.Int("consecutive_errors", consecutiveErrors),
-					slog.Any("error", err),
-				)
-
-				if consecutiveErrors >= model.MaxAISummaryFailures {
-					slog.Error("AI backfill: aborting after too many consecutive errors (check API key/URL)",
-						slog.Int64("user_id", userID),
-						slog.Int("consecutive_errors", consecutiveErrors),
-					)
-					finishAIProcessing(userID, AIProcessingStatusFailed, err)
-					return
-				}
-				continue
-			}
-
-			if result == nil {
-				continue
-			}
-
-			// Reset consecutive error counter on success.
-			consecutiveErrors = 0
-
-			now := time.Now()
-			entry.AISummary = result.Summary
-			entry.AIScore = result.Score
-			entry.AISummarizedAt = &now
-
-			if err := store.UpdateEntryAISummary(entry); err != nil {
-				recordEntryAISummaryFailure(store, userID, entry.ID, err)
-				slog.Warn("AI backfill: failed to save summary",
-					slog.Int64("user_id", userID),
-					slog.Int64("entry_id", entry.ID),
-					slog.Any("error", err),
-				)
-				continue
-			}
-
-			totalProcessed++
-			recordAIProcessingSuccess(userID)
-		}
-	}
-
-	state, _ := GetAIProcessingState(userID)
-	status := AIProcessingStatusCompleted
-	if state.Failed > 0 {
-		status = AIProcessingStatusCompletedWithErrors
-	}
-	finishAIProcessing(userID, status, nil)
-
-	slog.Info("AI backfill completed",
-		slog.Int64("user_id", userID),
-		slog.Int("total_processed", totalProcessed),
-	)
+	runAIBackfill(store, userID, userIntegrations, language, false)
 }
 
-// ForceBackfillAISummaries regenerates AI summaries for ALL unread entries, overwriting existing ones.
-// Used when switching models or languages to refresh stale summaries.
+// ForceBackfillAISummaries re-analyzes ALL unread entries, overwriting
+// existing analyses and unfreezing displayed decisions. Used when switching
+// models, languages or ranking settings.
 func ForceBackfillAISummaries(store *storage.Storage, userID int64, userIntegrations *model.Integration, language string) {
+	runAIBackfill(store, userID, userIntegrations, language, true)
+}
+
+func runAIBackfill(store *storage.Storage, userID int64, userIntegrations *model.Integration, language string, force bool) {
 	if _, alreadyRunning := activeBackfills.LoadOrStore(userID, true); alreadyRunning {
 		return
 	}
 	defer activeBackfills.Delete(userID)
 	backfillStopSignals.Delete(userID)
-	if !tryStartAIProcessing(userID, AIProcessingModeForceBackfill, 0) {
+	mode := AIProcessingModeBackfill
+	if force {
+		mode = AIProcessingModeForceBackfill
+	}
+	if !tryStartAIProcessing(userID, mode, 0) {
 		return
 	}
-	if !userIntegrations.AIEnabled {
-		err := errors.New("AI integration is disabled")
-		recordAIProcessingFailure(userID, err)
-		finishAIProcessing(userID, AIProcessingStatusFailed, err)
-		return
-	}
-	if userIntegrations.AIProviderURL == "" || userIntegrations.AIAPIKey == "" || userIntegrations.AIModel == "" {
-		err := errors.New("AI integration is incomplete")
+	if !aiIntegrationComplete(userIntegrations) {
+		err := errors.New("AI integration is disabled or incomplete")
 		recordAIProcessingFailure(userID, err)
 		finishAIProcessing(userID, AIProcessingStatusFailed, err)
 		return
@@ -1059,8 +887,7 @@ func ForceBackfillAISummaries(store *storage.Storage, userID int64, userIntegrat
 		finishAIProcessing(userID, AIProcessingStatusFailed, err)
 		return
 	}
-
-	total, err := countAIProcessingEntries(store, userID, true)
+	total, err := countAIProcessingEntries(store, userID, force)
 	if err != nil {
 		recordAIProcessingFailure(userID, err)
 		finishAIProcessing(userID, AIProcessingStatusFailed, err)
@@ -1069,131 +896,65 @@ func ForceBackfillAISummaries(store *storage.Storage, userID int64, userIntegrat
 	setAIProcessingTotal(userID, total)
 
 	const batchSize = 50
-	totalProcessed := 0
 	totalAttempted := 0
-	consecutiveErrors := 0
-
 	for {
-		// Check if a stop signal has been received.
 		if isBackfillStopped(userID) {
-			slog.Info("AI force-backfill: stopped by user request",
-				slog.Int64("user_id", userID),
-				slog.Int("total_processed", totalProcessed),
-			)
 			finishAIProcessing(userID, AIProcessingStatusStopped, nil)
 			return
 		}
+		// Re-read the configuration each batch to pick up key/URL changes.
 		freshIntegrations, err := store.Integration(userID)
 		if err != nil {
-			slog.Error("AI force-backfill: failed to reload integration config",
-				slog.Int64("user_id", userID),
-				slog.Any("error", err),
-			)
+			recordAIProcessingFailure(userID, err)
+			finishAIProcessing(userID, AIProcessingStatusFailed, err)
+			return
+		}
+		processor, err := newAIEntryProcessor(store, freshIntegrations, language, force)
+		if err != nil {
 			recordAIProcessingFailure(userID, err)
 			finishAIProcessing(userID, AIProcessingStatusFailed, err)
 			return
 		}
 
-		if !freshIntegrations.AIEnabled || freshIntegrations.AIProviderURL == "" || freshIntegrations.AIAPIKey == "" || freshIntegrations.AIModel == "" {
-			slog.Info("AI force-backfill: AI integration disabled or incomplete, stopping",
-				slog.Int64("user_id", userID),
-			)
-			err := errors.New("AI integration was disabled or is incomplete")
-			recordAIProcessingFailure(userID, err)
-			finishAIProcessing(userID, AIProcessingStatusFailed, err)
-			return
-		}
-
-		client := ai.NewClient(
-			freshIntegrations.AIProviderURL,
-			freshIntegrations.AIAPIKey,
-			freshIntegrations.AIModel,
-		)
-
-		// No WithoutAISummary() — we want ALL unread entries, including already summarized ones.
 		entryBuilder := store.NewEntryQueryBuilder(userID)
 		entryBuilder.WithStatuses(model.EntryStatusUnread)
 		entryBuilder.WithGloballyVisible()
+		if force {
+			// No WithoutAISummary(): every unread entry is re-analyzed once.
+			entryBuilder.WithOffset(totalAttempted)
+		} else {
+			entryBuilder.WithoutAISummary()
+		}
 		entryBuilder.WithSorting("published_at", "desc")
-		entryBuilder.WithOffset(totalAttempted)
+		entryBuilder.WithSorting("id", "desc")
 		entryBuilder.WithLimit(batchSize)
 		entries, err := entryBuilder.GetEntries()
 		if err != nil {
-			slog.Error("AI force-backfill: failed to query entries",
-				slog.Int64("user_id", userID),
-				slog.Any("error", err),
-			)
 			recordAIProcessingFailure(userID, err)
 			finishAIProcessing(userID, AIProcessingStatusFailed, err)
 			return
 		}
-
 		if len(entries) == 0 {
 			break
 		}
+		totalAttempted += len(entries)
 
-		for _, entry := range entries {
-			totalAttempted++
-			setAIProcessingCurrentEntry(userID, entry.ID, entry.Title)
-			result, err := client.ForceSummarizeEntry(entry.Title, entry.Content, language)
-			if err != nil {
-				consecutiveErrors++
-				recordEntryAISummaryFailure(store, userID, entry.ID, err)
-				slog.Warn("AI force-backfill: failed to summarize entry",
-					slog.Int64("user_id", userID),
-					slog.Int64("entry_id", entry.ID),
-					slog.Int("consecutive_errors", consecutiveErrors),
-					slog.Any("error", err),
-				)
-
-				if consecutiveErrors >= model.MaxAISummaryFailures {
-					slog.Error("AI force-backfill: aborting after too many consecutive errors",
-						slog.Int64("user_id", userID),
-						slog.Int("consecutive_errors", consecutiveErrors),
-					)
-					finishAIProcessing(userID, AIProcessingStatusFailed, err)
-					return
-				}
-				continue
+		_, processErr := processAIEntries(store, processor, entries, func() bool {
+			if isBackfillStopped(userID) {
+				// Keep the signal visible for the outer loop check.
+				backfillStopSignals.Store(userID, true)
+				return true
 			}
-
-			if result == nil {
-				continue
-			}
-
-			consecutiveErrors = 0
-
-			now := time.Now()
-			entry.AISummary = result.Summary
-			entry.AIScore = result.Score
-			entry.AISummarizedAt = &now
-
-			if err := store.UpdateEntryAISummary(entry); err != nil {
-				recordEntryAISummaryFailure(store, userID, entry.ID, err)
-				slog.Warn("AI force-backfill: failed to save summary",
-					slog.Int64("user_id", userID),
-					slog.Int64("entry_id", entry.ID),
-					slog.Any("error", err),
-				)
-				continue
-			}
-
-			totalProcessed++
-			recordAIProcessingSuccess(userID)
+			return false
+		})
+		if processErr != nil {
+			finishAIProcessingFromState(userID, processErr)
+			return
 		}
 	}
 
-	state, _ := GetAIProcessingState(userID)
-	status := AIProcessingStatusCompleted
-	if state.Failed > 0 {
-		status = AIProcessingStatusCompletedWithErrors
-	}
-	finishAIProcessing(userID, status, nil)
-
-	slog.Info("AI force-backfill completed",
-		slog.Int64("user_id", userID),
-		slog.Int("total_processed", totalProcessed),
-	)
+	finishAIProcessingFromState(userID, nil)
+	slog.Info("AI backfill completed", slog.Int64("user_id", userID), slog.Bool("force", force))
 }
 
 func countAIProcessingEntries(store *storage.Storage, userID int64, force bool) (int, error) {

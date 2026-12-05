@@ -35,14 +35,16 @@ func NewEngine(basePath string) *Engine {
 func (e *Engine) ParseTemplates() {
 	funcMap := e.funcMap.Map()
 	templates := map[string][]string{ // this isn't a global variable so that it can be garbage-collected.
-		"ai_digest.html":           {"item_meta.html", "layout.html", "pagination.html"},
+		"ai_digest.html":           {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
+		"ai_deals.html":            {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
+		"ai_settings.html":         {"layout.html", "settings_menu.html"},
 		"about.html":               {"layout.html", "settings_menu.html"},
 		"add_subscription.html":    {"feed_menu.html", "layout.html", "settings_menu.html"},
 		"api_keys.html":            {"layout.html", "settings_menu.html"},
 		"authentication.html":      {"layout.html", "settings_menu.html"},
 		"starred_entries.html":     {"item_meta.html", "layout.html", "pagination.html"},
 		"categories.html":          {"layout.html"},
-		"category_entries.html":    {"item_meta.html", "layout.html", "pagination.html"},
+		"category_entries.html":    {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
 		"category_feeds.html":      {"feed_list.html", "layout.html"},
 		"choose_subscription.html": {"feed_menu.html", "layout.html"},
 		"create_api_key.html":      {"layout.html", "settings_menu.html"},
@@ -52,7 +54,7 @@ func (e *Engine) ParseTemplates() {
 		"edit_feed.html":           {"layout.html"},
 		"edit_user.html":           {"layout.html", "settings_menu.html"},
 		"entry.html":               {"layout.html"},
-		"feed_entries.html":        {"item_meta.html", "layout.html", "pagination.html"},
+		"feed_entries.html":        {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
 		"feeds.html":               {"feed_list.html", "feed_menu.html", "item_meta.html", "layout.html", "pagination.html"},
 		"history_entries.html":     {"item_meta.html", "layout.html", "pagination.html"},
 		"import.html":              {"feed_menu.html", "layout.html"},

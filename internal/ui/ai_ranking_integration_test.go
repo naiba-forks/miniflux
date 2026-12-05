@@ -1,0 +1,297 @@
+// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package ui_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"miniflux.app/v2/internal/airanking"
+	"miniflux.app/v2/internal/http/server/servertest"
+	"miniflux.app/v2/internal/model"
+)
+
+func TestMain(m *testing.M) {
+	servertest.Main(m, nil)
+}
+
+var (
+	csrfInputPattern = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+	csrfBodyPattern  = regexp.MustCompile(`data-csrf-token="([^"]+)"`)
+)
+
+// webClient is a logged-in browser session against the test server.
+type webClient struct {
+	t      *testing.T
+	base   string
+	client *http.Client
+	csrf   string
+}
+
+func login(t *testing.T, fixture *servertest.AIFixture) *webClient {
+	t.Helper()
+	srv := servertest.Require(t)
+	jar, _ := cookiejar.New(nil)
+	client := &webClient{t: t, base: srv.URL, client: &http.Client{Jar: jar}}
+	page := client.get("/")
+	match := csrfInputPattern.FindStringSubmatch(page)
+	if match == nil {
+		t.Fatal("no CSRF token on the login page")
+	}
+	form := url.Values{"csrf": {match[1]}, "username": {fixture.User.Username}, "password": {fixture.Password}}
+	response, err := client.client.PostForm(srv.URL+"/login", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	body := client.get("/settings")
+	tokens := csrfBodyPattern.FindStringSubmatch(body)
+	if tokens == nil {
+		t.Fatal("login failed: no session CSRF token")
+	}
+	client.csrf = tokens[1]
+	return client
+}
+
+func (c *webClient) get(path string) string {
+	c.t.Helper()
+	response, err := c.client.Get(c.base + path)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK {
+		c.t.Fatalf("GET %s: status %d: %s", path, response.StatusCode, body)
+	}
+	return string(body)
+}
+
+func (c *webClient) postJSON(path string, payload any) (int, string) {
+	c.t.Helper()
+	encoded, _ := json.Marshal(payload)
+	request, _ := http.NewRequest(http.MethodPost, c.base+path, bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Csrf-Token", c.csrf)
+	response, err := c.client.Do(request)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(body)
+}
+
+func (c *webClient) postForm(path string, values url.Values) (int, string) {
+	c.t.Helper()
+	values.Set("csrf", c.csrf)
+	response, err := c.client.PostForm(c.base+path, values)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(body)
+}
+
+func TestAIPagesRenderPersonalizedLists(t *testing.T) {
+	fixture := servertest.NewAIFixture(t)
+	client := login(t, fixture)
+
+	digest := client.get("/ai-digest")
+	for _, expected := range []string{
+		`data-ai-page="ai-digest"`,
+		fmt.Sprintf(`data-ai-thumb-down="%d"`, fixture.ID("Normal one")),
+		"Summary of Normal one",
+		`data-ai-folded-section`,
+		fmt.Sprintf(`data-ai-folded-id="%d"`, fixture.ID("Junk buy now")),
+		fmt.Sprintf(`data-ai-failed-id="%d"`, fixture.ID("Broken article")),
+		`class="ai-deal-card`,
+		"Japan VPS under 30 USD",
+		`class="ai-overview"`,
+		`data-ai-cluster-split=`,
+	} {
+		if !strings.Contains(digest, expected) {
+			t.Errorf("AI page is missing %q", expected)
+		}
+	}
+	if strings.Contains(digest, fmt.Sprintf(`data-id="%d"`, fixture.ID("Junk buy now"))) {
+		t.Error("folded entries must not be listed as regular items")
+	}
+	// AI is configured and healthy: the Unread entry is hidden.
+	if !regexp.MustCompile(`<li class="[^"]*initially-hidden"[^>]*>\s*<a href="[^"]*/unread"`).MatchString(digest) {
+		t.Error("the Unread navigation entry must be hidden while AI works")
+	}
+
+	feed := client.get(fmt.Sprintf("/feed/%d/entries", fixture.FeedID))
+	if !strings.Contains(feed, `data-ai-page="feed"`) || !strings.Contains(feed, fmt.Sprintf(`data-id="%d"`, fixture.ID("Broken article"))) {
+		t.Error("feed page must be ranked and keep unprocessed entries")
+	}
+	if !strings.Contains(feed, fmt.Sprintf(`data-ai-folded-id="%d"`, fixture.ID("Junk buy now"))) {
+		t.Error("feed page must show folded entries in the folded section")
+	}
+	category, err := fixture.Store.FirstCategory(fixture.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := client.get(fmt.Sprintf("/category/%d/entries", category.ID)); !strings.Contains(page, `data-ai-page="category"`) {
+		t.Error("category page must be ranked")
+	}
+	// Shared templates without AI data still render.
+	client.get(fmt.Sprintf("/feed/%d/entries/all", fixture.FeedID))
+
+	deals := client.get("/ai-deals")
+	if !strings.Contains(deals, fmt.Sprintf(`data-id="%d"`, fixture.ID("VPS Tokyo offer"))) || !strings.Contains(deals, `data-ai-event="deal_feedback"`) || !strings.Contains(deals, `data-ai-reason="not_worth"`) {
+		t.Error("deals page must list deals with deal feedback")
+	}
+
+	settings := client.get("/ai-settings")
+	for _, expected := range []string{`name="embedding_url"`, `name="push_channel_gotify" value="1" checked`, "Japan VPS under 30 USD", `id="ai-retrain"`} {
+		if !strings.Contains(settings, expected) {
+			t.Errorf("settings page is missing %q", expected)
+		}
+	}
+}
+
+func TestAIMarkPageReadRecordsOnlyVisibleEntriesAsSeen(t *testing.T) {
+	fixture := servertest.NewAIFixture(t)
+	client := login(t, fixture)
+
+	visible := fixture.ID("Normal one")
+	folded := fixture.ID("Junk buy now")
+	failed := fixture.ID("Broken article")
+	status, body := client.postJSON("/entry/status", map[string]any{
+		"entry_ids": []int64{visible, folded, failed},
+		"status":    "read",
+		"ai_seen": map[string]any{
+			"source": "page", "request_id": "page-req-1", "page": "ai-digest",
+			"folded_entry_ids": []int64{folded}, "folded_expanded": false, "failed_entry_ids": []int64{failed},
+		},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("status update failed: %d %s", status, body)
+	}
+	read, err := fixture.Store.NewEntryQueryBuilder(fixture.User.ID).WithEntryIDs(visible, folded, failed).WithStatuses(model.EntryStatusRead).GetEntryIDs()
+	if err != nil || len(read) != 3 {
+		t.Fatalf("all three entries must be marked read, got %v (%v)", read, err)
+	}
+	events, err := fixture.Store.AIFeedbackEvents(fixture.User.ID, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].EntryID != visible || events[0].Type != airanking.EventSeenMarkedRead {
+		t.Fatalf("only the visible entry is a seen event, got %+v", events)
+	}
+
+	// Global "mark all as read" never produces seen events.
+	if status, _ := client.postForm("/mark-all-as-read", url.Values{}); status >= 400 {
+		t.Fatalf("mark all as read failed: %d", status)
+	}
+	events, _ = fixture.Store.AIFeedbackEvents(fixture.User.ID, time.Now().Add(-time.Hour))
+	if len(events) != 1 {
+		t.Fatalf("mark all as read must not add feedback events, got %d", len(events))
+	}
+}
+
+func TestAIFeedbackEndpointValidatesEvents(t *testing.T) {
+	fixture := servertest.NewAIFixture(t)
+	client := login(t, fixture)
+
+	status, body := client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r1", "entry_id": fixture.ID("Normal two"), "event_type": "thumb_down", "reason": "clickbait"}})
+	if status != http.StatusOK || !strings.Contains(body, `"inserted":1`) {
+		t.Fatalf("thumb-down rejected: %d %s", status, body)
+	}
+	status, body = client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r1", "entry_id": fixture.ID("Normal two"), "event_type": "thumb_down", "reason": "clickbait"}})
+	if status != http.StatusOK || !strings.Contains(body, `"inserted":0`) {
+		t.Fatalf("retry must be deduplicated: %d %s", status, body)
+	}
+	if status, _ := client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r2", "entry_id": fixture.ID("Normal two"), "event_type": "delete_everything"}}); status != http.StatusBadRequest {
+		t.Fatalf("unknown event types must be rejected, got %d", status)
+	}
+	other := servertest.NewAIFixture(t)
+	status, body = client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r3", "entry_id": other.ID("Normal two"), "event_type": "thumb_down"}})
+	if status != http.StatusOK || !strings.Contains(body, `"inserted":0`) {
+		t.Fatalf("feedback on another user's entry must be ignored: %d %s", status, body)
+	}
+
+	digest := client.get("/ai-digest")
+	if !strings.Contains(digest, `ai-thumb-down ai-thumb-down-active`) {
+		t.Error("the recorded thumb-down must be shown as active")
+	}
+}
+
+func TestAISettingsSaveAndPushTest(t *testing.T) {
+	fixture := servertest.NewAIFixture(t)
+	client := login(t, fixture)
+
+	values := url.Values{
+		"embedding_url": {"http://embedding.example/v1"}, "embedding_model": {"qwen3-embedding"},
+		"fold_threshold": {"0.7"}, "weak_negative_weight": {"0.2"}, "decay_half_life_days": {"30"},
+		"daily_exploration_limit": {"3"}, "dedup_threshold": {"0.9"}, "dedup_window_hours": {"24"},
+		"auto_read_folded_days": {"0"}, "push_daily_limit": {"5"}, "push_quiet_start": {"23"}, "push_quiet_end": {"7"},
+		"base_currency": {"cny"}, "push_channel_gotify": {"1"},
+	}
+	if status, _ := client.postForm("/ai-settings", values); status >= 400 {
+		t.Fatalf("saving settings failed: %d", status)
+	}
+	settings, err := fixture.Store.AISettings(fixture.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.FoldThreshold < 0.69 || settings.FoldThreshold > 0.71 || settings.BaseCurrency != "CNY" || settings.PushQuietStart != 23 || settings.DecayHalfLifeDays != 30 {
+		t.Fatalf("settings not saved: %+v", settings)
+	}
+
+	values.Set("fold_threshold", "5")
+	client.postForm("/ai-settings", values)
+	settings, _ = fixture.Store.AISettings(fixture.User.ID)
+	if settings.FoldThreshold > 0.71 {
+		t.Fatal("an out-of-range value must be rejected, not saved or clamped")
+	}
+
+	// Test notification with the integration form as shown (unsaved token).
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	userIntegrations, _ := fixture.Store.Integration(fixture.User.ID)
+	writer.WriteField("csrf", client.csrf)
+	writer.WriteField("gotify_enabled", "1")
+	writer.WriteField("gotify_url", userIntegrations.GotifyURL)
+	writer.WriteField("gotify_token", "unsaved-token")
+	writer.WriteField("ai_push_test_channel", "gotify")
+	writer.Close()
+	request, _ := http.NewRequest(http.MethodPost, client.base+"/ai-push-test", &form)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request.Header.Set("X-Csrf-Token", client.csrf)
+	response, err := client.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("push test failed: %d %s", response.StatusCode, body)
+	}
+	messages := fixture.Gotify.All()
+	if len(messages) != 2 || !strings.Contains(messages[1], "test") {
+		t.Fatalf("expected the test notification after the deal push, got %q", messages)
+	}
+	stored, _ := fixture.Store.Integration(fixture.User.ID)
+	if stored.GotifyToken == "unsaved-token" {
+		t.Fatal("testing must not save the form")
+	}
+	deliveries, _ := fixture.Store.RecentAIPushDeliveries(fixture.User.ID, 10)
+	if len(deliveries) != 1 {
+		t.Fatalf("test notifications must not be recorded as deliveries, got %d", len(deliveries))
+	}
+}

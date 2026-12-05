@@ -1,0 +1,314 @@
+// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package integration // import "miniflux.app/v2/internal/integration"
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"miniflux.app/v2/internal/airanking"
+	"miniflux.app/v2/internal/model"
+	"miniflux.app/v2/internal/storage"
+)
+
+// Hour (user local time) after which the nightly retraining runs.
+const aiNightlyRetrainHour = 3
+
+// Maximum unread, never displayed entries rescored after a model update.
+const aiRescoreLimit = 1000
+
+// aiModelLocks serializes model updates per user so concurrent feedback
+// and retraining cannot interleave versions.
+var aiModelLocks sync.Map
+
+func lockAIModel(userID int64) func() {
+	value, _ := aiModelLocks.LoadOrStore(userID, &sync.Mutex{})
+	mutex := value.(*sync.Mutex)
+	mutex.Lock()
+	return mutex.Unlock
+}
+
+// RetrainAIRankingModelIfDue retrains once per night (after 03:00 local).
+func RetrainAIRankingModelIfDue(store *storage.Storage, userID int64, now time.Time) error {
+	user, err := store.UserByID(userID)
+	if err != nil || user == nil {
+		return err
+	}
+	local := now.In(userLocation(user.Timezone))
+	if local.Hour() < aiNightlyRetrainHour {
+		return nil
+	}
+	due := time.Date(local.Year(), local.Month(), local.Day(), aiNightlyRetrainHour, 0, 0, 0, local.Location())
+	latest, err := store.LatestAIRankingModel(userID)
+	if err != nil {
+		return err
+	}
+	if latest != nil && !latest.TrainedAt.Before(due) {
+		return nil
+	}
+	_, err = RetrainAIRankingModel(store, userID, now)
+	return err
+}
+
+// RetrainAIRankingModel refits the model from the cold start prior on all
+// decayed labels, stores it as a new version and rescores entries not yet
+// displayed. Without labels there is nothing to learn and no version is
+// created.
+func RetrainAIRankingModel(store *storage.Storage, userID int64, now time.Time) (*airanking.Model, error) {
+	unlock := lockAIModel(userID)
+	defer unlock()
+
+	settings, err := store.AISettings(userID)
+	if err != nil {
+		return nil, err
+	}
+	state, err := loadAIRankingState(store, userID, settings)
+	if err != nil {
+		return nil, err
+	}
+	if state.stats.LabelCount() == 0 {
+		return nil, nil
+	}
+	samples := state.stats.TrainingSamples(now, settings.DecayHalfLifeDays)
+	fitted, err := airanking.Fit(airanking.NewColdStartModel(), samples)
+	if err != nil {
+		return nil, err
+	}
+	metrics := map[string]any{"global_reject_rate": state.stats.GlobalRejectRate, "samples": len(samples), "kind": "nightly"}
+	version, err := store.SaveAIRankingModel(userID, fitted, len(samples), metrics)
+	if err != nil {
+		return nil, err
+	}
+	fitted.Version = version
+	slog.Info("AI ranking: model retrained", slog.Int64("user_id", userID), slog.Int64("version", version), slog.Int("samples", len(samples)))
+	if err := rescoreUnfrozenEntries(store, userID, settings, fitted, state.stats, now); err != nil {
+		return fitted, fmt.Errorf("rescoring failed: %w", err)
+	}
+	return fitted, nil
+}
+
+// applyAIFeedbackOnline updates the model with labels changed by new events
+// (one Laplace step each), stores a new version and rescores entries that
+// were not displayed yet, so the next page reflects the feedback.
+func applyAIFeedbackOnline(store *storage.Storage, userID int64, events []model.AIFeedbackEvent) error {
+	unlock := lockAIModel(userID)
+	defer unlock()
+
+	settings, err := store.AISettings(userID)
+	if err != nil {
+		return err
+	}
+	state, err := loadAIRankingState(store, userID, settings)
+	if err != nil {
+		return err
+	}
+	changed := map[int64]bool{}
+	for _, event := range events {
+		if event.EntryID != 0 {
+			changed[event.EntryID] = true
+		}
+	}
+	ids := make([]int64, 0, len(changed))
+	for id := range changed {
+		ids = append(ids, id)
+	}
+	rows, err := store.AIEntryTrainingRows(userID, ids, settings.EmbeddingModel)
+	if err != nil {
+		return err
+	}
+	updated := state.model.Clone()
+	applied := 0
+	for _, label := range state.labels {
+		if !changed[label.EntryID] {
+			continue
+		}
+		row, ok := rows[label.EntryID]
+		if !ok {
+			continue
+		}
+		input, _ := state.stats.FeatureInputFor(entryFactsFromRow(row))
+		updated.UpdateOnline(airanking.BuildFeatures(input), label.Y, label.Weight)
+		applied++
+	}
+	if applied == 0 {
+		return nil
+	}
+	version, err := store.SaveAIRankingModel(userID, updated, applied, map[string]any{"kind": "online", "base_version": state.model.Version})
+	if err != nil {
+		return err
+	}
+	updated.Version = version
+	return rescoreUnfrozenEntries(store, userID, settings, updated, state.stats, time.Now())
+}
+
+// rescoreUnfrozenEntries re-decides unread entries never displayed.
+// Displayed (frozen) entries keep their state so the list does not jump.
+func rescoreUnfrozenEntries(store *storage.Storage, userID int64, settings *model.AISettings, m *airanking.Model, stats *airanking.RankingStats, now time.Time) error {
+	ids, err := store.UnfrozenUnreadAIEntries(userID, aiRescoreLimit)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	rows, err := store.AIEntryTrainingRows(userID, ids, settings.EmbeddingModel)
+	if err != nil {
+		return err
+	}
+	deals, err := store.AIDealRows(userID, ids)
+	if err != nil {
+		return err
+	}
+	user, err := store.UserByID(userID)
+	if err != nil || user == nil {
+		return errors.New("user not found")
+	}
+	explored, err := store.CountAIExplorationsSince(userID, startOfUserDay(now, user.Timezone))
+	if err != nil {
+		return err
+	}
+	explorationsLeft := settings.DailyExplorationLimit - explored
+	for _, id := range ids {
+		row, ok := rows[id]
+		if !ok {
+			continue
+		}
+		if _, isDeal := deals[id]; isDeal {
+			continue
+		}
+		input, _ := stats.FeatureInputFor(entryFactsFromRow(row))
+		decision := airanking.Decide(m, airanking.DecisionInput{
+			EntryID:            id,
+			Features:           airanking.BuildFeatures(input),
+			Quality:            row.Analysis.QualityScore(),
+			FoldThreshold:      settings.FoldThreshold,
+			ExplorationAllowed: explorationsLeft > 0,
+		})
+		if decision.Exploration {
+			explorationsLeft--
+		}
+		if err := store.UpdateEntryAIDecision(userID, id, decision, m.Version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecordAIFeedback validates and stores events from the web UI, handles
+// cluster splits and applies label changes to the model in the background.
+func RecordAIFeedback(store *storage.Storage, userID int64, requests []model.AIFeedbackRequest) ([]model.AIFeedbackEvent, error) {
+	events := make([]model.AIFeedbackEvent, 0, len(requests))
+	for _, request := range requests {
+		if request.RequestID == "" || len(request.RequestID) > 128 {
+			return nil, errors.New("invalid request_id")
+		}
+		if !airanking.ValidEventTypes[request.EventType] {
+			return nil, fmt.Errorf("invalid event type %q", request.EventType)
+		}
+		if !airanking.IsValidReason(request.EventType, request.Reason) {
+			return nil, fmt.Errorf("invalid reason %q for %s", request.Reason, request.EventType)
+		}
+		if request.EntryID <= 0 {
+			return nil, errors.New("invalid entry_id")
+		}
+		events = append(events, model.AIFeedbackEvent{
+			EntryID: request.EntryID, Type: request.EventType, Reason: request.Reason,
+			Context: sanitizeAIFeedbackContext(request.Context), RequestID: request.RequestID,
+		})
+	}
+
+	for i, event := range events {
+		if event.Type != airanking.EventClusterSplit {
+			continue
+		}
+		// The split is recorded with the cluster it was taken out of, so
+		// reprocessing never puts the entry back into it.
+		clusterID, err := store.RemoveEntryFromAICluster(userID, event.EntryID)
+		if err != nil {
+			return nil, err
+		}
+		if events[i].Context == nil {
+			events[i].Context = map[string]any{}
+		}
+		events[i].Context["cluster_id"] = clusterID
+	}
+
+	inserted, err := store.InsertAIFeedbackEvents(userID, events)
+	if err != nil {
+		return nil, err
+	}
+	scheduleAIFeedbackOnline(store, userID, inserted)
+	return inserted, nil
+}
+
+// sanitizeAIFeedbackContext keeps only known scalar context keys.
+func sanitizeAIFeedbackContext(context map[string]any) map[string]any {
+	allowed := map[string]bool{"page": true, "folded": true, "exploration": true, "source": true}
+	result := map[string]any{}
+	for key, value := range context {
+		if !allowed[key] {
+			continue
+		}
+		switch value.(type) {
+		case string, bool, float64:
+			result[key] = value
+		}
+	}
+	return result
+}
+
+// scheduleAIFeedbackOnline applies events that change labels asynchronously.
+func scheduleAIFeedbackOnline(store *storage.Storage, userID int64, events []model.AIFeedbackEvent) {
+	labelEvents := make([]model.AIFeedbackEvent, 0, len(events))
+	for _, event := range events {
+		switch event.Type {
+		case airanking.EventThumbDown, airanking.EventOpened, airanking.EventStarred, airanking.EventUnfoldCorrection, airanking.EventSeenMarkedRead:
+			labelEvents = append(labelEvents, event)
+		}
+	}
+	if len(labelEvents) == 0 {
+		return
+	}
+	go func() {
+		if err := applyAIFeedbackOnline(store, userID, labelEvents); err != nil {
+			slog.Warn("AI ranking: online update failed", slog.Int64("user_id", userID), slog.Any("error", err))
+		}
+	}()
+}
+
+// RecordAISeenEntries records "seen and marked read" events for entries
+// that were really displayed. Global "mark all as read", folded entries
+// that stayed collapsed and auto-read never call this.
+func RecordAISeenEntries(store *storage.Storage, userID int64, seen *model.AISeenContext, visibleEntryIDs []int64) error {
+	if seen == nil || (seen.Source != model.AISeenSourcePage && seen.Source != model.AISeenSourceSingle) || seen.RequestID == "" || len(seen.RequestID) > 100 {
+		return nil
+	}
+	exploration := map[int64]bool{}
+	for _, id := range seen.ExplorationIDs {
+		exploration[id] = true
+	}
+	ids := append([]int64(nil), visibleEntryIDs...)
+	if seen.FoldedExpanded {
+		ids = append(ids, seen.FoldedEntryIDs...)
+	}
+	folded := map[int64]bool{}
+	for _, id := range seen.FoldedEntryIDs {
+		folded[id] = true
+	}
+	events := make([]model.AIFeedbackEvent, 0, len(ids))
+	for _, id := range ids {
+		events = append(events, model.AIFeedbackEvent{
+			EntryID:   id,
+			Type:      airanking.EventSeenMarkedRead,
+			RequestID: fmt.Sprintf("%s:%d", seen.RequestID, id),
+			Context:   map[string]any{"source": seen.Source, "page": seen.PageName, "folded": folded[id], "exploration": exploration[id]},
+		})
+	}
+	inserted, err := store.InsertAIFeedbackEvents(userID, events)
+	if err != nil {
+		return err
+	}
+	scheduleAIFeedbackOnline(store, userID, inserted)
+	return nil
+}

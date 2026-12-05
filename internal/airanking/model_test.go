@@ -1,0 +1,261 @@
+// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package airanking // import "miniflux.app/v2/internal/airanking"
+
+import (
+	"math"
+	"math/rand/v2"
+	"testing"
+	"time"
+)
+
+func neutralAnalysis() *Analysis {
+	return &Analysis{Summary: "s", ContentType: ContentTypeNews, Clickbait: 1, InfoDensity: 2, Promotional: 0, Originality: 2, WritingQuality: 2, RejectLikelihood: 20}
+}
+
+func TestColdStartFoldsObviousJunkAndKeepsNormalArticles(t *testing.T) {
+	model := NewColdStartModel()
+	normal := BuildFeatures(FeatureInput{Analysis: neutralAnalysis(), GlobalRejectRate: 0.2, ContentLength: 1500})
+	junk := BuildFeatures(FeatureInput{Analysis: &Analysis{Summary: "s", ContentType: ContentTypePromotion, Clickbait: 3, InfoDensity: 0, Promotional: 3, Originality: 0, WritingQuality: 1, RejectLikelihood: 85}, GlobalRejectRate: 0.2, ContentLength: 800})
+
+	normalDecision := Decide(model, DecisionInput{EntryID: 1, Features: normal, Quality: 0.6, FoldThreshold: 0.6})
+	junkDecision := Decide(model, DecisionInput{EntryID: 2, Features: junk, Quality: 0.1, FoldThreshold: 0.6})
+	if normalDecision.Folded || normalDecision.PReject > 0.3 {
+		t.Fatalf("normal article should stay visible, got p=%.3f folded=%v", normalDecision.PReject, normalDecision.Folded)
+	}
+	if !junkDecision.Folded || junkDecision.PReject < 0.9 {
+		t.Fatalf("junk should be folded, got p=%.3f folded=%v", junkDecision.PReject, junkDecision.Folded)
+	}
+	if len(junkDecision.Reasons) == 0 || junkDecision.Reasons[0].Value <= 0 {
+		t.Fatalf("junk decision must explain the main positive contribution, got %+v", junkDecision.Reasons)
+	}
+	if normalDecision.RankScore <= junkDecision.RankScore {
+		t.Fatalf("normal article must rank above junk: %.3f <= %.3f", normalDecision.RankScore, junkDecision.RankScore)
+	}
+}
+
+// syntheticSamples draws labels from a known logistic model so Fit can be
+// checked against the generating weights.
+func syntheticSamples(trueWeights []float64, count int, seed uint64) []Sample {
+	rng := rand.New(rand.NewPCG(seed, seed+1))
+	samples := make([]Sample, count)
+	for i := range samples {
+		x := make([]float64, len(trueWeights))
+		x[0] = 1
+		for j := 1; j < len(x); j++ {
+			x[j] = rng.Float64()*2 - 1
+		}
+		y := 0.0
+		if rng.Float64() < sigmoid(dot(trueWeights, x)) {
+			y = 1
+		}
+		samples[i] = Sample{X: x, Y: y, Weight: 1}
+	}
+	return samples
+}
+
+func TestFitRecoversKnownWeights(t *testing.T) {
+	trueWeights := make([]float64, len(FeatureNames))
+	trueWeights[0] = -0.5
+	trueWeights[1] = 2.0  // clickbait strongly disliked
+	trueWeights[2] = -1.5 // info density liked
+	trueWeights[3] = 0    // promotional irrelevant for this user
+	prior := NewColdStartModel()
+	model, err := Fit(prior, syntheticSamples(trueWeights, 6000, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range []int{1, 2, 3} {
+		if math.Abs(model.Mean[index]-trueWeights[index]) > 0.25 {
+			t.Errorf("weight %s = %.3f, want about %.3f", FeatureNames[index], model.Mean[index], trueWeights[index])
+		}
+	}
+	// The prior said promotional is bad; data says irrelevant, so the
+	// learned weight must move well below the prior mean of 1.0.
+	if model.Mean[3] > 0.3 {
+		t.Errorf("unsupported prior weight not reduced: %.3f", model.Mean[3])
+	}
+	for i := range model.Precision {
+		if model.Precision[i] < prior.Precision[i] {
+			t.Fatalf("precision of %s decreased: %.3f < %.3f", FeatureNames[i], model.Precision[i], prior.Precision[i])
+		}
+	}
+	if prior.Mean[3] != coldStartMeans["promotional"] {
+		t.Fatal("Fit must not modify the prior model")
+	}
+}
+
+func TestUpdateOnlineMovesPredictionTowardLabel(t *testing.T) {
+	model := NewColdStartModel()
+	x := BuildFeatures(FeatureInput{Analysis: neutralAnalysis(), GlobalRejectRate: 0.2, ContentLength: 1500})
+	before := model.Predict(x)
+	precisionBefore := append([]float64(nil), model.Precision...)
+	for i := 0; i < 5; i++ {
+		model.UpdateOnline(x, 1, 1)
+	}
+	after := model.Predict(x)
+	if after <= before+0.2 {
+		t.Fatalf("five thumb-downs should raise P(reject) clearly: %.3f -> %.3f", before, after)
+	}
+	if model.Precision[0] <= precisionBefore[0] {
+		t.Fatal("bias precision must grow after observations")
+	}
+	model.UpdateOnline(x, 0, 0)
+	if model.Predict(x) != after {
+		t.Fatal("zero-weight samples must not change the model")
+	}
+}
+
+func TestThompsonSamplingIsReproducibleAndOnlyUnfolds(t *testing.T) {
+	model := NewColdStartModel()
+	model.Version = 3
+	x := BuildFeatures(FeatureInput{Analysis: &Analysis{Summary: "s", ContentType: ContentTypeOther, Clickbait: 2, InfoDensity: 1, Promotional: 2, Originality: 1, WritingQuality: 1, RejectLikelihood: 60}, GlobalRejectRate: 0.2, ContentLength: 1000})
+	if model.PredictSampled(x, 42) != model.PredictSampled(x, 42) {
+		t.Fatal("same seed must give the same draw")
+	}
+
+	unfolded := 0
+	for entryID := int64(1); entryID <= 200; entryID++ {
+		withoutExploration := Decide(model, DecisionInput{EntryID: entryID, Features: x, Quality: 0.3, FoldThreshold: 0.5})
+		withExploration := Decide(model, DecisionInput{EntryID: entryID, Features: x, Quality: 0.3, FoldThreshold: 0.5, ExplorationAllowed: true})
+		if !withoutExploration.Folded {
+			t.Fatalf("test setup: article must be folded by the posterior mean, p=%.3f", withoutExploration.PReject)
+		}
+		if withExploration.Exploration {
+			unfolded++
+			if withExploration.Folded {
+				t.Fatal("exploration articles must be visible")
+			}
+		} else if !withExploration.Folded {
+			t.Fatal("an article may only be unfolded as exploration")
+		}
+		again := Decide(model, DecisionInput{EntryID: entryID, Features: x, Quality: 0.3, FoldThreshold: 0.5, ExplorationAllowed: true})
+		if again.Exploration != withExploration.Exploration {
+			t.Fatal("exploration decision must be stable for the same article and model version")
+		}
+	}
+	if unfolded == 0 || unfolded == 200 {
+		t.Fatalf("uncertain articles should sometimes be explored, got %d/200", unfolded)
+	}
+}
+
+func TestBuildLabelsRules(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	events := []FeedbackEvent{
+		{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: base},
+		{EntryID: 1, Type: EventThumbDown, Reason: "clickbait", CreatedAt: base.Add(time.Minute)},
+		{EntryID: 2, Type: EventThumbDown, CreatedAt: base},
+		{EntryID: 2, Type: EventThumbDownRevoked, CreatedAt: base.Add(time.Minute)},
+		{EntryID: 2, Type: EventSeenMarkedRead, CreatedAt: base.Add(2 * time.Minute)},
+		{EntryID: 3, Type: EventSeenMarkedRead, CreatedAt: base},
+		{EntryID: 3, Type: EventStarred, CreatedAt: base.Add(time.Minute)},
+		{EntryID: 4, Type: EventFoldedExpanded, CreatedAt: base},
+		{EntryID: 5, Type: EventDealFeedback, Reason: "not_needed", CreatedAt: base},
+	}
+	labels := BuildLabels(events, 0.3)
+	got := map[int64]Label{}
+	for _, label := range labels {
+		got[label.EntryID] = label
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected labels for entries 1-3 only, got %+v", labels)
+	}
+	if got[1].Y != 1 || got[1].Weight != 1 || got[1].Reason != "clickbait" {
+		t.Errorf("thumb-down must win over seen: %+v", got[1])
+	}
+	if got[2].Y != 0 || got[2].Weight != 0.3 {
+		t.Errorf("revoked thumb-down falls back to weak negative: %+v", got[2])
+	}
+	if got[3].Y != 0 || got[3].Weight != 1 {
+		t.Errorf("starred is a strong negative: %+v", got[3])
+	}
+	if _, ok := got[4]; ok {
+		t.Error("expanding the folded section alone is not a label")
+	}
+	if _, ok := got[5]; ok {
+		t.Error("deal feedback must not train the main model")
+	}
+}
+
+func TestDecayWeightHalvesPerHalfLife(t *testing.T) {
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	if w := DecayWeight(now.Add(-60*24*time.Hour), now, 60); math.Abs(w-0.5) > 1e-9 {
+		t.Fatalf("got %.4f", w)
+	}
+	if w := DecayWeight(now, now, 60); w != 1 {
+		t.Fatalf("fresh label weight = %.4f", w)
+	}
+}
+
+func TestAlignToCurrentSchemaKeepsKnownWeights(t *testing.T) {
+	stored := &Model{Version: 9, Names: []string{"bias", "clickbait", "removed_feature"}, Mean: []float64{-2, 3, 5}, Precision: []float64{10, 20, 30}}
+	aligned := stored.AlignToCurrentSchema()
+	if aligned.Version != 9 || aligned.Mean[0] != -2 || aligned.Mean[1] != 3 || aligned.Precision[1] != 20 {
+		t.Fatalf("known weights not kept: %+v", aligned)
+	}
+	if aligned.Mean[2] != coldStartMeans["info_density"] || len(aligned.Mean) != len(FeatureNames) {
+		t.Fatal("new features must use the cold start prior")
+	}
+}
+
+func TestFindNeighborsAndClusters(t *testing.T) {
+	a, _ := PrepareEmbedding([]float32{1, 0, 0}, 0)
+	b, _ := PrepareEmbedding([]float32{0.95, 0.1, 0}, 0)
+	c, _ := PrepareEmbedding([]float32{0, 1, 0}, 0)
+	stats, examples := FindNeighbors(10, a, []LabeledNeighbor{
+		{EntryID: 10, Vector: a, Y: 1},
+		{EntryID: 11, Vector: b, Y: 1, Reason: "duplicate"},
+		{EntryID: 12, Vector: c, Y: 0},
+	})
+	if len(examples) != 1 || examples[0].EntryID != 11 {
+		t.Fatalf("expected only the similar labeled article, got %+v", examples)
+	}
+	if stats.MaxRejectSimilarity < 0.99 || stats.WeightedRejects != stats.WeightedTotal {
+		t.Fatalf("unexpected stats %+v", stats)
+	}
+
+	candidate, similarity, ok := FindCluster(a, []ClusterCandidate{{EntryID: 11, ClusterID: 5, Vector: b}, {EntryID: 12, Vector: c}}, 0.9, nil)
+	if !ok || candidate.EntryID != 11 || similarity < 0.9 {
+		t.Fatalf("expected to join cluster 5, got %+v %.3f %v", candidate, similarity, ok)
+	}
+	if _, _, ok := FindCluster(a, []ClusterCandidate{{EntryID: 11, ClusterID: 5, Vector: b}}, 0.9, map[int64]bool{5: true}); ok {
+		t.Fatal("excluded cluster must not be joined")
+	}
+
+	decoded, err := DecodeEmbedding(EncodeEmbedding(b))
+	if err != nil || Similarity(decoded, b) < 0.9999 {
+		t.Fatalf("embedding round trip failed: %v", err)
+	}
+	if _, err := PrepareEmbedding([]float32{0, 0}, 0); err == nil {
+		t.Fatal("zero vector must be rejected")
+	}
+}
+
+func TestChooseRepresentativePrefersInformationThenEarliest(t *testing.T) {
+	now := time.Now()
+	id := ChooseRepresentative([]RepresentativeCandidate{
+		{EntryID: 1, InfoDensity: 1, Originality: 1, PublishedAt: now},
+		{EntryID: 2, InfoDensity: 3, Originality: 1, PublishedAt: now.Add(time.Hour)},
+		{EntryID: 3, InfoDensity: 2, Originality: 2, PublishedAt: now.Add(-time.Hour)},
+	})
+	if id != 3 {
+		t.Fatalf("expected earliest of the most informative, got %d", id)
+	}
+}
+
+func TestAnalysisNormalize(t *testing.T) {
+	a := &Analysis{Summary: " ok ", ContentType: "NEWS", Clickbait: 7, RejectLikelihood: 120, Topics: []string{"AI", "ai", " "}}
+	if err := a.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if a.Clickbait != 3 || a.RejectLikelihood != 100 || len(a.Topics) != 1 || a.ContentType != "news" {
+		t.Fatalf("unexpected normalization %+v", a)
+	}
+	if err := (&Analysis{Summary: "x", ContentType: "rumor"}).Normalize(); err == nil {
+		t.Fatal("unknown content type must fail")
+	}
+	if LegacyScore(0) != 10 || LegacyScore(1) != 1 {
+		t.Fatal("legacy score mapping")
+	}
+}

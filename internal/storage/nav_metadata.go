@@ -37,7 +37,7 @@ func (s *Storage) GetNavMetadata(userID int64) (NavMetadata, error) {
 			   JOIN categories c ON c.id = f.category_id
 			  WHERE e.user_id = $1
 			    AND e.status = 'unread'
-			    AND e.ai_score >= 1
+			    AND EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id AND NOT a.folded)
 			    AND f.hide_globally IS FALSE
 			    AND c.hide_globally IS FALSE
 			) AS count_ai_digest,

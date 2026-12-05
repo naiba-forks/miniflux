@@ -246,11 +246,91 @@ func (e *EntryQueryBuilder) WithMinAIScore(minScore int) *EntryQueryBuilder {
 	return e
 }
 
-// WithoutAISummary filters entries that still need an AI summary and have not
-// reached the persistent per-entry retry limit.
+// WithoutAISummary filters entries that still need an AI analysis and have
+// not reached the persistent per-entry retry limit. An entry is processed
+// once it has an entry_ai_analysis row; a legacy ai_summary alone (from
+// before structured analysis) is not enough.
 func (e *EntryQueryBuilder) WithoutAISummary() *EntryQueryBuilder {
-	e.conditions = append(e.conditions, "e.ai_summary = ''")
+	e.conditions = append(e.conditions, "NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id)")
 	e.conditions = append(e.conditions, fmt.Sprintf("e.ai_failure_count < %d", model.MaxAISummaryFailures))
+	return e
+}
+
+// WithAIFailed filters unprocessed entries that reached the retry limit.
+func (e *EntryQueryBuilder) WithAIFailed() *EntryQueryBuilder {
+	e.conditions = append(e.conditions, "NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id)")
+	e.conditions = append(e.conditions, fmt.Sprintf("e.ai_failure_count >= %d", model.MaxAISummaryFailures))
+	return e
+}
+
+// WithAIFolded filters analyzed entries by their folded state.
+func (e *EntryQueryBuilder) WithAIFolded(folded bool) *EntryQueryBuilder {
+	e.conditions = append(e.conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id AND a.folded = %t)", folded))
+	return e
+}
+
+// aiHiddenClusterMember matches entries shown inside the card of their
+// cluster representative (while the representative is still unread).
+const aiHiddenClusterMember = `EXISTS (SELECT 1 FROM entry_ai_analysis ca
+	JOIN entry_ai_clusters cc ON cc.id = ca.cluster_id
+	JOIN entries cr ON cr.id = cc.representative_entry_id
+	WHERE ca.entry_id = e.id AND cc.representative_entry_id <> e.id AND cr.status = 'unread')`
+
+// aiUnmatchedDeal matches deals that no watch matched; they live on the
+// deals page instead of the main list.
+const aiUnmatchedDeal = `EXISTS (SELECT 1 FROM ai_deal_observations d WHERE d.entry_id = e.id AND cardinality(d.matched_watch_ids) = 0)`
+
+// WithAIMainList keeps entries of the personalized main list: not folded,
+// not a deal without matching watch and not a duplicate shown in its
+// cluster card. With requireAnalysis, unprocessed entries are excluded
+// (the AI page lists them in separate sections); category and feed pages
+// keep them so nothing disappears while processing is pending or broken.
+func (e *EntryQueryBuilder) WithAIMainList(requireAnalysis bool) *EntryQueryBuilder {
+	e.conditions = append(e.conditions,
+		"NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id AND a.folded)",
+		"NOT "+aiUnmatchedDeal,
+		"NOT "+aiHiddenClusterMember,
+	)
+	if requireAnalysis {
+		e.conditions = append(e.conditions, "EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id)")
+	}
+	return e
+}
+
+// WithAIFoldedList keeps folded entries (excluding duplicates shown in a
+// cluster card and deals, which are never folded by the article model).
+func (e *EntryQueryBuilder) WithAIFoldedList() *EntryQueryBuilder {
+	e.conditions = append(e.conditions,
+		"EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id AND a.folded)",
+		"NOT "+aiHiddenClusterMember,
+	)
+	return e
+}
+
+// WithAIDeals keeps deal entries; active selects not expired (or expired).
+func (e *EntryQueryBuilder) WithAIDeals(active bool) *EntryQueryBuilder {
+	expiry := "(d.expires_at IS NULL OR d.expires_at >= now())"
+	if !active {
+		expiry = "d.expires_at < now()"
+	}
+	e.conditions = append(e.conditions, "EXISTS (SELECT 1 FROM ai_deal_observations d WHERE d.entry_id = e.id AND "+expiry+")")
+	return e
+}
+
+// WithAIPinnedDealsFirst sorts deals that matched a watch first.
+func (e *EntryQueryBuilder) WithAIPinnedDealsFirst() *EntryQueryBuilder {
+	e.sortExpressions = append(e.sortExpressions, entrySortExpression{
+		expression: "COALESCE((SELECT cardinality(d.matched_watch_ids) > 0 FROM ai_deal_observations d WHERE d.entry_id = e.id), false) DESC",
+	})
+	return e
+}
+
+// WithAIRankSorting orders by the personalized rank score, highest first.
+// Entries without an analysis sort last.
+func (e *EntryQueryBuilder) WithAIRankSorting() *EntryQueryBuilder {
+	e.sortExpressions = append(e.sortExpressions, entrySortExpression{
+		expression: "(SELECT a.rank_score FROM entry_ai_analysis a WHERE a.entry_id = e.id) DESC NULLS LAST",
+	})
 	return e
 }
 

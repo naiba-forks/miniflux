@@ -12,10 +12,12 @@ import (
 
 func (h *handler) toggleStarred(w http.ResponseWriter, r *http.Request) {
 	entryID := request.RouteInt64Param(r, "entryID")
-	if err := h.store.ToggleStarred(request.UserID(r), entryID); err != nil {
+	userID := request.UserID(r)
+	if err := h.store.ToggleStarred(userID, entryID); err != nil {
 		response.JSONServerError(w, r, err)
 		return
 	}
+	h.recordAIStarFeedback(userID, entryID)
 
 	response.JSON(w, r, "OK")
 }

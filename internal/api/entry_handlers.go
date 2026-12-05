@@ -610,36 +610,16 @@ func (h *handler) summarizeEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := ai.NewClient(
-		userIntegrations.AIProviderURL,
-		userIntegrations.AIAPIKey,
-		userIntegrations.AIModel,
-	)
-
-	// Load user language for AI summary generation in the user's preferred language.
+	// Load user language for AI analysis in the user's preferred language.
 	user, err := h.store.UserByID(userID)
 	if err != nil {
 		response.JSONServerError(w, r, err)
 		return
 	}
-	// Skip if already summarized — pass existing summary to let client decide
-	result, err := client.SummarizeEntry(entry.Title, entry.Content, entry.AISummary, user.Language)
-	if err != nil {
+	// Already analyzed entries are returned as is to avoid wasting tokens.
+	if err := integration.AnalyzeEntryNow(h.store, userIntegrations, user.Language, entry); err != nil {
 		response.JSONServerError(w, r, err)
 		return
-	}
-
-	// result is nil when entry already has a summary
-	if result != nil {
-		now := time.Now()
-		entry.AISummary = result.Summary
-		entry.AIScore = result.Score
-		entry.AISummarizedAt = &now
-
-		if err := h.store.UpdateEntryAISummary(entry); err != nil {
-			response.JSONServerError(w, r, err)
-			return
-		}
 	}
 
 	response.JSON(w, r, entry)

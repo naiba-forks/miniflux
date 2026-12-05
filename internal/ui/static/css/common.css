@@ -1582,3 +1582,227 @@ footer .elevator {
     background-color: #cb2431;
     color: #fff;
 }
+
+/* Personalized AI ranking (fork) */
+.ai-insight {
+    margin: 0.4em 0 0.2em;
+    line-height: 1.5;
+}
+
+.ai-insight-summary {
+    margin: 0.2em 0;
+}
+
+.ai-key-points {
+    margin: 0.2em 0 0.4em;
+    padding-left: 1.4em;
+}
+
+.ai-muted {
+    color: var(--counter-color, #777);
+    font-size: 0.9em;
+}
+
+.ai-error-text {
+    color: #cb2431;
+    overflow-wrap: anywhere;
+}
+
+.ai-badge {
+    display: inline-block;
+    padding: 0.05em 0.45em;
+    margin-right: 0.3em;
+    border-radius: 3px;
+    border: 1px solid var(--entry-header-border-color, #ddd);
+    font-size: 0.8em;
+    line-height: 1.4;
+}
+
+.ai-badge-exploration {
+    border-color: #9a6700;
+    color: #9a6700;
+}
+
+.ai-badge-watch {
+    border-color: #22863a;
+    color: #22863a;
+    font-weight: 600;
+}
+
+.ai-badge-reason {
+    border-color: #cb2431;
+    color: #cb2431;
+}
+
+.ai-insight-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4em;
+    margin-top: 0.3em;
+    font-size: 0.85em;
+}
+
+.ai-insight-actions button,
+.ai-link-button {
+    padding: 0.1em 0.5em;
+    border: 1px solid var(--entry-header-border-color, #ddd);
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    font-size: inherit;
+    cursor: pointer;
+}
+
+.ai-link-button {
+    font-size: 0.8em;
+}
+
+.ai-thumb-down-active {
+    border-color: #cb2431 !important;
+    color: #cb2431 !important;
+}
+
+.ai-reason-picker {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.3em;
+}
+
+.ai-reason-picker.initially-hidden {
+    display: none;
+}
+
+.ai-why summary,
+.ai-cluster summary {
+    cursor: pointer;
+}
+
+.ai-why ul,
+.ai-cluster ul {
+    margin: 0.2em 0;
+    padding-left: 1.4em;
+}
+
+.ai-reason-positive {
+    color: #cb2431;
+}
+
+.ai-reason-negative {
+    color: #22863a;
+}
+
+.ai-cluster {
+    margin: 0.2em 0;
+    font-size: 0.9em;
+}
+
+.ai-deal-card {
+    margin: 0.3em 0;
+    padding: 0.5em 0.7em;
+    border: 1px solid var(--entry-header-border-color, #ddd);
+    border-radius: 4px;
+}
+
+.ai-deal-expired {
+    opacity: 0.6;
+}
+
+.ai-deal-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.4em;
+}
+
+.ai-deal-price {
+    font-size: 1.1em;
+}
+
+.ai-deal-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9em, 1fr));
+    gap: 0.2em 0.8em;
+    margin: 0.4em 0;
+    font-size: 0.9em;
+}
+
+.ai-deal-fields dt {
+    color: var(--counter-color, #777);
+    font-size: 0.85em;
+}
+
+.ai-deal-fields dd {
+    margin: 0;
+}
+
+.ai-deal-valuation {
+    margin: 0.2em 0 0;
+    font-size: 0.9em;
+}
+
+.ai-overview {
+    margin: 0 0 1em;
+    padding: 0.5em 0.8em;
+    border-left: 3px solid var(--link-color, #3366cc);
+}
+
+.ai-folded-section {
+    margin: 1.5em 0;
+    padding: 0.5em 0.8em;
+    border: 1px dashed var(--entry-header-border-color, #ddd);
+    border-radius: 4px;
+}
+
+.ai-folded-section summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.ai-folded-list {
+    margin: 0.5em 0 0;
+    padding-left: 1.2em;
+}
+
+.ai-folded-list li {
+    margin: 0.35em 0;
+}
+
+.ai-folded-summary {
+    margin: 0.1em 0 0;
+    font-size: 0.9em;
+    color: var(--counter-color, #777);
+}
+
+.ai-folded-row-corrected {
+    opacity: 0.6;
+}
+
+.ai-health-banner ul {
+    margin: 0.3em 0 0;
+}
+
+.ai-settings-section {
+    margin-top: 2em;
+}
+
+.ai-settings-form fieldset,
+.ai-settings-section textarea {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ai-push-test-result {
+    display: block;
+    margin-top: 0.5em;
+}
+
+.inline-form {
+    display: inline;
+}
+
+/* The Unread entry is hidden while AI ranking works; the header list item
+   rules are more specific than .initially-hidden, so restate it here. */
+#header-menu li.initially-hidden {
+    display: none;
+}

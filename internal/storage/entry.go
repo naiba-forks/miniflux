@@ -68,12 +68,12 @@ func (s *Storage) CountUnreadEntries(userID int64) int {
 	return n
 }
 
-// CountUnreadAIDigestEntries returns the number of unread entries that have AI summaries (score >= 1).
-// Used for the AI Digest navigation counter.
+// CountUnreadAIDigestEntries returns the number of unread, analyzed and not
+// folded entries. Used for the AI Digest navigation counter.
 func (s *Storage) CountUnreadAIDigestEntries(userID int64) int {
 	builder := s.NewEntryQueryBuilder(userID)
 	builder.WithStatuses(model.EntryStatusUnread)
-	builder.WithMinAIScore(1)
+	builder.WithAIFolded(false)
 	builder.WithGloballyVisible()
 
 	n, err := builder.CountEntries()
@@ -194,7 +194,8 @@ func (s *Storage) ResetEntryAISummaryFailures(userID int64) error {
 			ai_failure_count=0,
 			ai_last_error='',
 			ai_last_attempted_at=NULL
-		WHERE user_id=$1 AND ai_summary='' AND ai_failure_count > 0
+		WHERE user_id=$1 AND ai_failure_count > 0
+		  AND NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id=entries.id)
 	`, userID)
 	if err != nil {
 		return fmt.Errorf("store: unable to reset AI failures for user #%d: %v", userID, err)
@@ -217,24 +218,24 @@ func (s *Storage) AISummaryQueueStats(userID int64) (AISummaryQueueStats, error)
 		SELECT
 			count(*) FILTER (
 				WHERE e.status='unread'
-				  AND e.ai_summary=''
+				  AND NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id=e.id)
 				  AND e.ai_failure_count < $2
 			) AS pending,
 			count(*) FILTER (
-				WHERE e.status='unread' AND e.ai_score >= 1
+				WHERE e.status='unread' AND EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id=e.id)
 			) AS summarized,
 			count(*) FILTER (
 				WHERE e.status='unread'
-				  AND e.ai_summary=''
+				  AND NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id=e.id)
 				  AND e.ai_failure_count >= $2
 			) AS failed,
 			COALESCE(
 				(array_agg(e.ai_last_error ORDER BY e.ai_last_attempted_at DESC)
-					FILTER (WHERE e.status='unread' AND e.ai_summary='' AND e.ai_last_error <> ''))[1],
+					FILTER (WHERE e.status='unread' AND NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id=e.id) AND e.ai_last_error <> ''))[1],
 				''
 			) AS last_error,
 			max(e.ai_last_attempted_at)
-				FILTER (WHERE e.status='unread' AND e.ai_summary='' AND e.ai_last_error <> '') AS last_error_at
+				FILTER (WHERE e.status='unread' AND NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id=e.id) AND e.ai_last_error <> '') AS last_error_at
 		FROM entries e
 		JOIN feeds f ON f.id=e.feed_id
 		JOIN categories c ON c.id=f.category_id

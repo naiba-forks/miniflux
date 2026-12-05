@@ -1705,4 +1705,162 @@ var migrations = [...]func(tx *sql.Tx) error{
 		`)
 		return err
 	},
+	func(tx *sql.Tx) (err error) {
+		// Personalized AI ranking, event deduplication, deal channel and AI
+		// push notifications. See docs/ai-personalized-ranking-design.md.
+		// New tables keep the fork's data out of upstream-owned tables so
+		// upstream merges do not conflict with these columns.
+		_, err = tx.Exec(`
+			CREATE TABLE ai_settings (
+				user_id bigint PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+				embedding_url text NOT NULL DEFAULT '',
+				embedding_model text NOT NULL DEFAULT '',
+				embedding_api_key text NOT NULL DEFAULT '',
+				fold_threshold real NOT NULL DEFAULT 0.6,
+				weak_negative_weight real NOT NULL DEFAULT 0.3,
+				decay_half_life_days int NOT NULL DEFAULT 60,
+				daily_exploration_limit int NOT NULL DEFAULT 5,
+				dedup_threshold real NOT NULL DEFAULT 0.88,
+				dedup_window_hours int NOT NULL DEFAULT 48,
+				auto_read_folded_days int NOT NULL DEFAULT 0,
+				base_currency text NOT NULL DEFAULT 'USD',
+				push_channels text[] NOT NULL DEFAULT '{}',
+				push_daily_limit int NOT NULL DEFAULT 10,
+				push_high_value_enabled bool NOT NULL DEFAULT false,
+				push_quiet_start smallint NOT NULL DEFAULT -1,
+				push_quiet_end smallint NOT NULL DEFAULT -1,
+				interest_profile text NOT NULL DEFAULT '',
+				interest_profile_generated_at timestamp with time zone,
+				interest_profile_edited bool NOT NULL DEFAULT false,
+				updated_at timestamp with time zone NOT NULL DEFAULT now()
+			);
+
+			CREATE TABLE entry_ai_clusters (
+				id bigserial PRIMARY KEY,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				representative_entry_id bigint,
+				created_at timestamp with time zone NOT NULL DEFAULT now(),
+				last_entry_at timestamp with time zone NOT NULL DEFAULT now()
+			);
+			CREATE INDEX entry_ai_clusters_user_idx ON entry_ai_clusters (user_id, last_entry_at DESC);
+
+			CREATE TABLE entry_ai_analysis (
+				entry_id bigint PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				analysis jsonb NOT NULL,
+				analysis_schema_version int NOT NULL,
+				llm_model text NOT NULL DEFAULT '',
+				embedding bytea,
+				embedding_model text NOT NULL DEFAULT '',
+				embedding_dims int NOT NULL DEFAULT 0,
+				cluster_id bigint REFERENCES entry_ai_clusters(id) ON DELETE SET NULL,
+				p_reject real NOT NULL DEFAULT 0,
+				rank_score real NOT NULL DEFAULT 0,
+				folded bool NOT NULL DEFAULT false,
+				fold_reasons jsonb NOT NULL DEFAULT '[]',
+				exploration bool NOT NULL DEFAULT false,
+				model_version bigint NOT NULL DEFAULT 0,
+				analyzed_at timestamp with time zone NOT NULL DEFAULT now(),
+				scored_at timestamp with time zone,
+				frozen_at timestamp with time zone
+			);
+			CREATE INDEX entry_ai_analysis_user_rank_idx ON entry_ai_analysis (user_id, folded, rank_score DESC);
+			CREATE INDEX entry_ai_analysis_cluster_idx ON entry_ai_analysis (cluster_id) WHERE cluster_id IS NOT NULL;
+			CREATE INDEX entry_ai_analysis_user_analyzed_idx ON entry_ai_analysis (user_id, analyzed_at DESC);
+
+			CREATE TABLE ai_feedback_events (
+				id bigserial PRIMARY KEY,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				entry_id bigint REFERENCES entries(id) ON DELETE SET NULL,
+				event_type text NOT NULL,
+				reason text NOT NULL DEFAULT '',
+				context jsonb NOT NULL DEFAULT '{}',
+				request_id text NOT NULL,
+				created_at timestamp with time zone NOT NULL DEFAULT now(),
+				UNIQUE (user_id, request_id)
+			);
+			CREATE INDEX ai_feedback_events_user_time_idx ON ai_feedback_events (user_id, created_at);
+			CREATE INDEX ai_feedback_events_entry_idx ON ai_feedback_events (entry_id);
+
+			CREATE TABLE ai_ranking_models (
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				version bigint NOT NULL,
+				feature_schema_version int NOT NULL,
+				weights jsonb NOT NULL,
+				trained_at timestamp with time zone NOT NULL DEFAULT now(),
+				training_events int NOT NULL DEFAULT 0,
+				metrics jsonb NOT NULL DEFAULT '{}',
+				PRIMARY KEY (user_id, version)
+			);
+
+			CREATE TABLE ai_deal_categories (
+				id bigserial PRIMARY KEY,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				category_key text NOT NULL,
+				version int NOT NULL,
+				definition jsonb NOT NULL,
+				enabled bool NOT NULL DEFAULT true,
+				created_at timestamp with time zone NOT NULL DEFAULT now(),
+				UNIQUE (user_id, category_key, version)
+			);
+
+			CREATE TABLE ai_deal_observations (
+				entry_id bigint PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				category_key text NOT NULL,
+				category_version int NOT NULL,
+				fields jsonb NOT NULL,
+				group_key text NOT NULL DEFAULT '',
+				deal_key text NOT NULL DEFAULT '',
+				price numeric,
+				currency text NOT NULL DEFAULT '',
+				comparable_price numeric,
+				comparable_currency text NOT NULL DEFAULT '',
+				fx_date date,
+				expires_at timestamp with time zone,
+				matched_watch_ids bigint[] NOT NULL DEFAULT '{}',
+				observed_at timestamp with time zone NOT NULL DEFAULT now()
+			);
+			CREATE INDEX ai_deal_observations_group_idx ON ai_deal_observations (user_id, category_key, group_key, observed_at DESC);
+			CREATE INDEX ai_deal_observations_deal_key_idx ON ai_deal_observations (user_id, deal_key, observed_at DESC);
+
+			CREATE TABLE ai_deal_watches (
+				id bigserial PRIMARY KEY,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				description text NOT NULL,
+				category_key text NOT NULL,
+				conditions jsonb NOT NULL,
+				enabled bool NOT NULL DEFAULT true,
+				created_at timestamp with time zone NOT NULL DEFAULT now()
+			);
+
+			CREATE TABLE ai_fx_rates (
+				rate_date date NOT NULL,
+				base text NOT NULL,
+				quote text NOT NULL,
+				rate numeric NOT NULL,
+				source text NOT NULL,
+				fetched_at timestamp with time zone NOT NULL DEFAULT now(),
+				PRIMARY KEY (rate_date, base, quote)
+			);
+
+			CREATE TABLE ai_push_deliveries (
+				id bigserial PRIMARY KEY,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				target_type text NOT NULL,
+				target_id bigint NOT NULL,
+				channel text NOT NULL,
+				trigger text NOT NULL,
+				status text NOT NULL,
+				attempts int NOT NULL DEFAULT 0,
+				last_error text NOT NULL DEFAULT '',
+				title text NOT NULL DEFAULT '',
+				created_at timestamp with time zone NOT NULL DEFAULT now(),
+				updated_at timestamp with time zone NOT NULL DEFAULT now(),
+				UNIQUE (user_id, target_type, target_id, channel)
+			);
+			CREATE INDEX ai_push_deliveries_user_time_idx ON ai_push_deliveries (user_id, created_at DESC);
+		`)
+		return err
+	},
 }

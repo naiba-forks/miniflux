@@ -90,5 +90,5 @@ func (h *handler) checkLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response.HTMLRedirect(w, r, h.basePath+"/"+user.DefaultHomePage)
+	response.HTMLRedirect(w, r, homePagePath(h.store, h.basePath, user))
 }

@@ -101,6 +101,15 @@ func (f *funcMap) Map() template.FuncMap {
 		"subtract": func(a, b int) int {
 			return a - b
 		},
+		// AI ranking helpers (fork).
+		"aiPercent": func(value float64) float64 { return value * 100 },
+		"aiNegate":  func(value float64) float64 { return -value },
+		"aiMoney": func(amount float64, currency string) string {
+			if math.Abs(amount-math.Round(amount)) < 0.005 {
+				return fmt.Sprintf("%.0f %s", amount, currency)
+			}
+			return fmt.Sprintf("%.2f %s", amount, currency)
+		},
 		"queryString": func(params map[string]any) string {
 			if len(params) == 0 {
 				return ""

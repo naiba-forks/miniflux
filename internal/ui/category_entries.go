@@ -9,6 +9,7 @@ import (
 	"miniflux.app/v2/internal/http/request"
 	"miniflux.app/v2/internal/http/response"
 	"miniflux.app/v2/internal/model"
+	"miniflux.app/v2/internal/storage"
 	"miniflux.app/v2/internal/ui/view"
 )
 
@@ -33,8 +34,15 @@ func (h *handler) showCategoryEntriesPage(w http.ResponseWriter, r *http.Request
 
 	offset := request.QueryIntParam(r, "offset", 0)
 
+	// With AI configured, the unread list is personalized: folded entries,
+	// unmatched deals and cluster duplicates move out of the main list.
+	aiConfigured := h.store.IsAIEnabled(user.ID)
 	unreadEntries := func(offset int) (model.Entries, int, error) {
-		return h.store.NewEntryQueryBuilder(user.ID).
+		builder := h.store.NewEntryQueryBuilder(user.ID)
+		if aiConfigured {
+			builder.WithAIMainList(false).WithAIPinnedDealsFirst().WithAIRankSorting()
+		}
+		return builder.
 			WithCategoryID(category.ID).
 			WithSorting(user.EntryOrder, user.EntryDirection).
 			WithSorting("id", user.EntryDirection).
@@ -62,7 +70,17 @@ func (h *handler) showCategoryEntriesPage(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	aiView := &aiListView{}
+	if aiConfigured {
+		aiView, err = h.buildAIListView(user, entries, func(builder *storage.EntryQueryBuilder) { builder.WithCategoryID(category.ID) })
+		if err != nil {
+			response.HTMLServerError(w, r, err)
+			return
+		}
+	}
+
 	view := view.New(h.tpl, r)
+	view.Set("ai", aiView)
 	view.Set("category", category)
 	view.Set("total", count)
 	view.Set("entries", entries)

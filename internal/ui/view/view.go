@@ -76,9 +76,21 @@ func csp(user *model.User, nonce string) string {
 	return strings.Join(policy, "; ")
 }
 
+// navigationDecorator adds navigation parameters shared by all pages (the
+// fork uses it to hide the Unread entry while AI ranking works).
+var navigationDecorator func(r *http.Request, params map[string]any)
+
+// SetNavigationDecorator installs the shared navigation decorator.
+func SetNavigationDecorator(decorator func(r *http.Request, params map[string]any)) {
+	navigationDecorator = decorator
+}
+
 // HTML renders the given template and writes it as an HTML response with
 // the Content-Security-Policy header set.
 func (v *view) HTML(w http.ResponseWriter, r *http.Request, template string) {
+	if navigationDecorator != nil {
+		navigationDecorator(r, v.params)
+	}
 	response.NewBuilder(w, r).
 		WithHeader("Content-Type", "text/html; charset=utf-8").
 		WithHeader("Cache-Control", "no-cache, max-age=0, must-revalidate, no-store").

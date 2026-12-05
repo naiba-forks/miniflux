@@ -9,151 +9,85 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"miniflux.app/v2/internal/airanking"
 )
 
-func TestParseSummarizeResultToleratesCommonModelFormatting(t *testing.T) {
-	tests := []struct {
-		name    string
-		content string
-		summary string
-		score   int
-	}{
-		{
-			name:    "plain JSON",
-			content: `{"summary":"Plain response","score":5}`,
-			summary: "Plain response",
-			score:   5,
-		},
-		{
-			name:    "JSON Markdown fence",
-			content: "```json\n{\n  \"summary\": \"Fenced response\",\n  \"score\": 8\n}\n```",
-			summary: "Fenced response",
-			score:   8,
-		},
-		{
-			name:    "generic Markdown fence after thinking",
-			content: "<think>internal reasoning</think>\n```\n{\"summary\":\"Safe response\",\"score\":7}\n```",
-			summary: "Safe response",
-			score:   7,
-		},
-		{
-			name:    "preamble with unrelated braces",
-			content: "Here is {not JSON}. Example: {}. Final answer: {\"summary\":\"Recovered response\",\"score\":6}",
-			summary: "Recovered response",
-			score:   6,
-		},
-		{
-			name:    "Unicode JSON whitespace and trailing comma",
-			content: "```json\n{\n\u00a0 \"summary\": \"Unicode whitespace\",\n\u00a0 \"score\": 4,\n}\n```",
-			summary: "Unicode whitespace",
-			score:   4,
-		},
-		{
-			name:    "content punctuation remains unchanged",
-			content: "```json\n{\"summary\":\"Keep ```code```, {braces}, comma,} and\u00a0space\",\"score\":9}\n```",
-			summary: "Keep ```code```, {braces}, comma,} and\u00a0space",
-			score:   9,
-		},
-	}
+const validAnalysisJSON = `{"reason":"Concrete release notes","summary":"Release 2.0 adds X","key_points":["a"],"content_type":"news","topics":["Go"],"clickbait":0,"info_density":3,"promotional":1,"originality":2,"writing_quality":2,"reject_likelihood":15,"deal":null}`
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			result, err := parseSummarizeResult(test.content)
+func TestParseAnalysisToleratesCommonModelFormatting(t *testing.T) {
+	tests := map[string]string{
+		"plain JSON":                      validAnalysisJSON,
+		"JSON Markdown fence":             "```json\n" + validAnalysisJSON + "\n```",
+		"fence after thinking":            "<think>internal reasoning</think>\n```\n" + validAnalysisJSON + "\n```",
+		"preamble with unrelated braces":  "Here is {not JSON}. Example: {}. Final answer: " + validAnalysisJSON,
+		"Unicode whitespace and trailing": strings.Replace(strings.Replace(validAnalysisJSON, `"deal":null}`, "\"deal\":null,\n}", 1), "{", "{\n ", 1),
+	}
+	for name, content := range tests {
+		t.Run(name, func(t *testing.T) {
+			analysis, err := parseAnalysis(content)
 			if err != nil {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
-			if result.Summary != test.summary || result.Score != test.score {
-				t.Fatalf("unexpected result: %#v", result)
+			if analysis.Summary != "Release 2.0 adds X" || analysis.InfoDensity != 3 || analysis.RejectLikelihood != 15 || analysis.ContentType != "news" {
+				t.Fatalf("unexpected analysis %+v", analysis)
+			}
+			if len(analysis.Topics) != 1 || analysis.Topics[0] != "go" {
+				t.Fatalf("topics must be normalized: %v", analysis.Topics)
 			}
 		})
 	}
 }
 
-func TestParseSummarizeResultRejectsInvalidResponses(t *testing.T) {
-	for _, content := range []string{
-		"not JSON",
-		`{"summary":"","score":5}`,
-		`{"message":"missing summary"}`,
-		`{"summary":"missing score"}`,
-	} {
-		t.Run(content, func(t *testing.T) {
-			if _, err := parseSummarizeResult(content); err == nil {
-				t.Fatalf("expected invalid response to fail: %q", content)
-			}
-		})
+// A missing required key is a failed analysis, never a silently defaulted
+// zero that would look like a real judgment.
+func TestParseAnalysisRejectsMissingRequiredKeys(t *testing.T) {
+	for _, key := range airanking.RequiredAnalysisKeys {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(validAnalysisJSON), &payload); err != nil {
+			t.Fatal(err)
+		}
+		delete(payload, key)
+		encoded, _ := json.Marshal(payload)
+		if _, err := parseAnalysis(string(encoded)); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("missing %s must fail with its name, got %v", key, err)
+		}
+	}
+	if _, err := parseAnalysis(strings.Replace(validAnalysisJSON, `"news"`, `"gossip"`, 1)); err == nil {
+		t.Error("invalid content_type must fail")
+	}
+	if _, err := parseAnalysis(strings.Repeat("x", maxModelJSONLength+1)); err == nil {
+		t.Error("oversized response must fail")
 	}
 }
 
-func TestParseSummarizeResultUsesJSONRepairFallback(t *testing.T) {
-	tests := []struct {
-		name    string
-		content string
-		summary string
-		score   int
-	}{
-		{
-			name:    "unquoted keys and single quoted values",
-			content: `{summary: 'Repaired response', score: 5}`,
-			summary: "Repaired response",
-			score:   5,
-		},
-		{
-			name:    "missing comma",
-			content: `{"summary":"Missing comma" "score":6}`,
-			summary: "Missing comma",
-			score:   6,
-		},
-		{
-			name:    "truncated object",
-			content: `{"summary":"Truncated response","score":7`,
-			summary: "Truncated response",
-			score:   7,
-		},
-		{
-			name:    "JavaScript comment",
-			content: "{\n// generated result\n\"summary\":\"Comment removed\",\n\"score\":8\n}",
-			summary: "Comment removed",
-			score:   8,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			result, err := parseSummarizeResult(test.content)
-			if err != nil {
-				t.Fatalf("unexpected repair error: %v", err)
-			}
-			if result.Summary != test.summary || result.Score != test.score {
-				t.Fatalf("unexpected repaired result: %#v", result)
-			}
-		})
-	}
-}
-
-func TestParseSummarizeResultAcceptsNumericStringScore(t *testing.T) {
-	result, err := parseSummarizeResult(`{"summary":"String score","score":"9"}`)
+func TestParseAnalysisAcceptsStringNumbersAndDeal(t *testing.T) {
+	content := strings.Replace(validAnalysisJSON, `"clickbait":0`, `"clickbait":"2"`, 1)
+	content = strings.Replace(content, `"content_type":"news"`, `"content_type":"deal"`, 1)
+	content = strings.Replace(content, `"deal":null`, `"deal":{"category":"VPS","fields":{"memory":2,"price":{"amount":10,"currency":"USD"},"billing_cycle":"year"},"expires_at":"2026-12-31"}`, 1)
+	analysis, err := parseAnalysis(content)
 	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
+		t.Fatal(err)
 	}
-	if result.Score != 9 {
-		t.Fatalf("unexpected score: %d", result.Score)
-	}
-}
-
-func TestParseSummarizeResultRejectsOversizedInput(t *testing.T) {
-	content := `{"summary":"` + strings.Repeat("x", maxModelJSONLength) + `","score":5}`
-	if _, err := parseSummarizeResult(content); err == nil {
-		t.Fatal("expected oversized model response to be rejected")
+	if analysis.Clickbait != 2 || analysis.Deal == nil || analysis.Deal.Category != "vps" || analysis.Deal.ExpiresAt != "2026-12-31" {
+		t.Fatalf("unexpected analysis %+v deal=%+v", analysis, analysis.Deal)
 	}
 }
 
-func TestParseSummarizeResultDoesNotChangeWhitespaceInsideSummary(t *testing.T) {
-	result, err := parseSummarizeResult(`{"summary":"line 1\nline 2\tend","score":5}`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
+func TestAnalysisPromptIncludesProfileExamplesAndCategories(t *testing.T) {
+	prompt := buildAnalysisPrompt(AnalysisInput{
+		Language:        "zh_CN",
+		InterestProfile: "不想看手机促销",
+		Examples:        []AnalysisExample{{Title: "Phone sale", Rejected: true, Reason: "promotional"}, {Title: "Go release", Rejected: false}},
+		DealCategories:  airanking.BuiltinDealCategories(),
+	})
+	for _, expected := range []string{"Simplified Chinese", "不想看手机促销", "REJECTED (advertorial): Phone sale", "ACCEPTED: Go release", "renewal_price", "billing_cycle"} {
+		if !strings.Contains(prompt, expected) {
+			t.Errorf("prompt is missing %q", expected)
+		}
 	}
-	if !strings.Contains(result.Summary, "\n") || !strings.Contains(result.Summary, "\t") {
-		t.Fatalf("expected escaped whitespace to be preserved: %q", result.Summary)
+	if strings.Contains(buildAnalysisPrompt(AnalysisInput{}), "Deal categories") {
+		t.Error("prompt without categories must not list deal categories")
 	}
 }
 
@@ -165,7 +99,6 @@ func TestConnectionChecksCompatibleCompletion(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer secret" {
 			t.Fatalf("unexpected authorization header: %q", r.Header.Get("Authorization"))
 		}
-
 		var request chatCompletionRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatalf("unable to decode request: %v", err)
@@ -173,9 +106,9 @@ func TestConnectionChecksCompatibleCompletion(t *testing.T) {
 		if request.Model != "test-model" {
 			t.Fatalf("unexpected model: %q", request.Model)
 		}
-
+		encoded, _ := json.Marshal(validAnalysisJSON)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"summary\":\"OK\",\"score\":10}"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(encoded) + `}}]}`))
 	}))
 	defer server.Close()
 
@@ -192,5 +125,53 @@ func TestConnectionReturnsProviderError(t *testing.T) {
 
 	if err := NewClient(server.URL, "bad-secret", "test-model").TestConnection(); err == nil {
 		t.Fatal("expected a provider error")
+	}
+}
+
+func TestEmbeddingClientNormalizesAndTestsSimilarity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" {
+			t.Fatalf("unexpected endpoint %s", r.URL.Path)
+		}
+		var request struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		vector := make([]float32, 1024)
+		// Phone sentences share a direction; the cake sentence differs.
+		if strings.Contains(request.Input[0], "cake") {
+			vector[1] = 3
+		} else {
+			vector[0] = 3
+			vector[2] = 0.1
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"embedding": vector}}})
+	}))
+	defer server.Close()
+
+	client := NewEmbeddingClient(server.URL+"/v1", "", "qwen3-embedding")
+	dims, err := client.TestConnection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dims != airanking.StoredEmbeddingDims {
+		t.Fatalf("vectors must be truncated to %d, got %d", airanking.StoredEmbeddingDims, dims)
+	}
+	vector, _ := client.Embed("phone")
+	if similarity := airanking.Similarity(vector, vector); similarity < 0.9999 || similarity > 1.0001 {
+		t.Fatalf("vector must be normalized, |v|^2=%.4f", similarity)
+	}
+}
+
+func TestEmbeddingClientRejectsUnorderedSimilarity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		vector := make([]float32, 128)
+		vector[0] = 1
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"embedding": vector}}})
+	}))
+	defer server.Close()
+	if _, err := NewEmbeddingClient(server.URL, "", "m").TestConnection(); err == nil {
+		t.Fatal("identical vectors for unrelated sentences must fail the connection test")
 	}
 }

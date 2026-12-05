@@ -1,0 +1,255 @@
+{{ define "title"}}{{ t "page.ai_settings.title" }}{{ end }}
+
+{{ define "page_header"}}
+<section class="page-header" aria-labelledby="page-header-title">
+    <h1 id="page-header-title">{{ t "page.ai_settings.title" }}</h1>
+    {{ template "settings_menu" dict "user" .user }}
+</section>
+{{ end }}
+
+{{ define "content"}}
+{{ if not .aiEnabled }}
+<p class="alert alert-info">{{ t "page.ai_settings.ai_disabled" }} <a href="{{ routePath "/integrations" }}">{{ t "menu.integrations" }}</a></p>
+{{ end }}
+{{ if and .health.Configured (not .health.Healthy) }}
+<div class="alert alert-error" role="alert">
+    <strong>{{ t "page.ai_digest.health_unhealthy" }}</strong>
+    <ul>{{ range .health.Problems }}<li>{{ t . }}</li>{{ end }}</ul>
+</div>
+{{ end }}
+
+<form method="post" action="{{ routePath "/ai-settings" }}" autocomplete="off" class="ai-settings-form">
+    <input type="hidden" name="csrf" value="{{ .csrf }}">
+
+    <fieldset>
+        <legend>{{ t "page.ai_settings.embedding" }}</legend>
+        <p class="form-help">{{ t "page.ai_settings.embedding_help" }}</p>
+        <label for="form-embedding-url">{{ t "page.ai_settings.embedding_url" }}</label>
+        <input type="url" name="embedding_url" id="form-embedding-url" value="{{ .settings.EmbeddingURL }}" placeholder="http://llama-embedding:8080/v1" spellcheck="false">
+        <label for="form-embedding-model">{{ t "page.ai_settings.embedding_model" }}</label>
+        <input type="text" name="embedding_model" id="form-embedding-model" value="{{ .settings.EmbeddingModel }}" placeholder="qwen3-embedding-0.6b" spellcheck="false">
+        <label for="form-embedding-key">{{ t "page.ai_settings.embedding_api_key" }}</label>
+        <input type="password" name="embedding_api_key" id="form-embedding-key" value="" placeholder="{{ if .settings.EmbeddingAPIKey }}{{ t "page.ai_settings.secret_kept" }}{{ end }}" autocomplete="new-password">
+        {{ if .settings.EmbeddingAPIKey }}
+        <label><input type="checkbox" name="embedding_api_key_clear" value="1"> {{ t "page.ai_settings.secret_clear" }}</label>
+        {{ end }}
+        <div class="buttons">
+            <button type="button" class="button" id="ai-embedding-test"
+                data-url="{{ routePath "/ai-settings/embedding-test" }}"
+                data-label-default="{{ t "form.integration.ai_test_connection" }}"
+                data-label-loading="{{ t "form.integration.ai_test_connection_loading" }}"
+                data-label-success="{{ t "page.ai_settings.embedding_test_success" }}">{{ t "form.integration.ai_test_connection" }}</button>
+        </div>
+        <p id="ai-embedding-test-result" class="initially-hidden" role="status"></p>
+        {{ if not .settings.EmbeddingURL }}<p class="form-help">{{ t "page.ai_settings.embedding_disabled" }}</p>{{ end }}
+    </fieldset>
+
+    <fieldset>
+        <legend>{{ t "page.ai_settings.ranking" }}</legend>
+        <label for="form-fold-threshold">{{ t "page.ai_settings.fold_threshold" }}</label>
+        <input type="number" name="fold_threshold" id="form-fold-threshold" value="{{ .settings.FoldThreshold }}" min="0.05" max="0.99" step="0.01">
+        <label for="form-weak-negative">{{ t "page.ai_settings.weak_negative_weight" }}</label>
+        <input type="number" name="weak_negative_weight" id="form-weak-negative" value="{{ .settings.WeakNegativeWeight }}" min="0" max="1" step="0.05">
+        <label for="form-half-life">{{ t "page.ai_settings.decay_half_life_days" }}</label>
+        <input type="number" name="decay_half_life_days" id="form-half-life" value="{{ .settings.DecayHalfLifeDays }}" min="1" max="3650">
+        <label for="form-exploration">{{ t "page.ai_settings.daily_exploration_limit" }}</label>
+        <input type="number" name="daily_exploration_limit" id="form-exploration" value="{{ .settings.DailyExplorationLimit }}" min="0" max="100">
+        <label for="form-dedup-threshold">{{ t "page.ai_settings.dedup_threshold" }}</label>
+        <input type="number" name="dedup_threshold" id="form-dedup-threshold" value="{{ .settings.DedupThreshold }}" min="0.5" max="0.999" step="0.01">
+        <label for="form-dedup-window">{{ t "page.ai_settings.dedup_window_hours" }}</label>
+        <input type="number" name="dedup_window_hours" id="form-dedup-window" value="{{ .settings.DedupWindowHours }}" min="1" max="720">
+        <label for="form-auto-read">{{ t "page.ai_settings.auto_read_folded_days" }}</label>
+        <input type="number" name="auto_read_folded_days" id="form-auto-read" value="{{ .settings.AutoReadFoldedDays }}" min="0" max="365">
+        <p class="form-help">{{ t "page.ai_settings.auto_read_help" }}</p>
+    </fieldset>
+
+    <fieldset>
+        <legend>{{ t "page.ai_settings.deals" }}</legend>
+        <label for="form-base-currency">{{ t "page.ai_settings.base_currency" }}</label>
+        <input type="text" name="base_currency" id="form-base-currency" value="{{ .settings.BaseCurrency }}" maxlength="3" pattern="[A-Za-z]{3}" spellcheck="false">
+        <p class="form-help">{{ if .fxRates }}{{ t "page.ai_settings.fx_status" (.fxRates.Date.Format "2006-01-02") }}{{ else }}{{ t "page.ai_settings.fx_missing" }}{{ end }}</p>
+    </fieldset>
+
+    <fieldset>
+        <legend>{{ t "page.ai_settings.push" }}</legend>
+        <p class="form-help">{{ t "page.ai_settings.push_help" }}</p>
+        {{ range .channels }}
+        <label>
+            <input type="checkbox" name="push_channel_{{ .Key }}" value="1" {{ if .Enabled }}checked{{ end }}>
+            {{ t (printf "ai.push_channel.%s" .Key) }}
+            {{ if not .Configured }}<span class="ai-muted">({{ t "page.ai_settings.channel_not_configured" }})</span>{{ end }}
+        </label>
+        {{ end }}
+        <label><input type="checkbox" name="push_high_value_enabled" value="1" {{ if .settings.PushHighValueEnabled }}checked{{ end }}> {{ t "page.ai_settings.push_high_value" }}</label>
+        <label for="form-push-limit">{{ t "page.ai_settings.push_daily_limit" }}</label>
+        <input type="number" name="push_daily_limit" id="form-push-limit" value="{{ .settings.PushDailyLimit }}" min="0" max="1000">
+        <label for="form-quiet-start">{{ t "page.ai_settings.push_quiet_start" }}</label>
+        <input type="number" name="push_quiet_start" id="form-quiet-start" value="{{ .settings.PushQuietStart }}" min="-1" max="23">
+        <label for="form-quiet-end">{{ t "page.ai_settings.push_quiet_end" }}</label>
+        <input type="number" name="push_quiet_end" id="form-quiet-end" value="{{ .settings.PushQuietEnd }}" min="-1" max="23">
+        <p class="form-help">{{ t "page.ai_settings.push_quiet_help" }}</p>
+    </fieldset>
+
+    <div class="buttons">
+        <button type="submit" class="button button-primary" data-label-loading="{{ t "form.submit.saving" }}">{{ t "action.update" }}</button>
+    </div>
+</form>
+
+<section id="ai-profile" class="ai-settings-section">
+    <h2>{{ t "page.ai_settings.profile" }}</h2>
+    <p class="form-help">{{ t "page.ai_settings.profile_help" }}</p>
+    <form method="post" action="{{ routePath "/ai-settings/profile" }}">
+        <input type="hidden" name="csrf" value="{{ .csrf }}">
+        <textarea name="interest_profile" id="ai-interest-profile" rows="10" maxlength="4000">{{ .settings.InterestProfile }}</textarea>
+        <p class="ai-muted">
+            {{ if .settings.InterestProfileGeneratedAt }}{{ t "page.ai_settings.profile_generated_at" (.settings.InterestProfileGeneratedAt.Format "2006-01-02 15:04") }}{{ end }}
+            {{ if .settings.InterestProfileEdited }} · {{ t "page.ai_settings.profile_edited" }}{{ end }}
+        </p>
+        <div class="buttons">
+            <button type="submit" class="button button-primary">{{ t "action.save" }}</button>
+            <button type="button" class="button" id="ai-profile-regenerate"
+                data-url="{{ routePath "/ai-settings/profile/regenerate" }}"
+                data-label-loading="{{ t "page.ai_digest.generating_summary" }}">{{ t "page.ai_settings.profile_regenerate" }}</button>
+        </div>
+        <p id="ai-profile-result" class="initially-hidden" role="status"></p>
+    </form>
+</section>
+
+<section id="ai-deals" class="ai-settings-section">
+    <h2>{{ t "page.ai_settings.deal_categories" }}</h2>
+    <table>
+        <tr><th>{{ t "page.ai_settings.category_name" }}</th><th>{{ t "page.ai_settings.category_fields" }}</th><th>{{ t "page.ai_settings.category_version" }}</th><th></th></tr>
+        {{ range .categories }}
+        <tr>
+            <td>{{ .Name }} <code>{{ .Key }}</code></td>
+            <td>{{ range $i, $f := .Fields }}{{ if $i }}, {{ end }}{{ $f.Key }}{{ end }}</td>
+            <td>v{{ .Version }}</td>
+            <td>
+                <form method="post" action="{{ routePath "/ai-settings/category/%s/toggle" .Key }}">
+                    <input type="hidden" name="csrf" value="{{ $.csrf }}">
+                    <input type="hidden" name="enabled" value="{{ if .Enabled }}0{{ else }}1{{ end }}">
+                    <button type="submit" class="button">{{ if .Enabled }}{{ t "page.ai_settings.disable" }}{{ else }}{{ t "page.ai_settings.enable" }}{{ end }}</button>
+                </form>
+            </td>
+        </tr>
+        {{ end }}
+    </table>
+    <label for="ai-category-description">{{ t "page.ai_settings.category_new" }}</label>
+    <input type="text" id="ai-category-description" placeholder="{{ t "page.ai_settings.category_new_placeholder" }}">
+    <div class="buttons">
+        <button type="button" class="button" id="ai-category-draft" data-url="{{ routePath "/ai-settings/category/draft" }}" data-label-loading="{{ t "page.ai_digest.generating_summary" }}">{{ t "page.ai_settings.category_draft" }}</button>
+    </div>
+    <div id="ai-category-draft-box" class="initially-hidden">
+        <p class="form-help">{{ t "page.ai_settings.draft_confirm_help" }}</p>
+        <textarea id="ai-category-draft-json" rows="16" spellcheck="false"></textarea>
+        <div class="buttons">
+            <button type="button" class="button button-primary" id="ai-category-save" data-url="{{ routePath "/ai-settings/category/save" }}">{{ t "page.ai_settings.confirm_save" }}</button>
+        </div>
+    </div>
+    <p id="ai-category-result" class="initially-hidden" role="status"></p>
+
+    <h2>{{ t "page.ai_settings.watches" }}</h2>
+    {{ if .watches }}
+    <table>
+        <tr><th>{{ t "page.ai_settings.watch_description" }}</th><th>{{ t "page.ai_settings.watch_conditions" }}</th><th></th></tr>
+        {{ range .watches }}
+        <tr>
+            <td>{{ if not .Enabled }}<s>{{ .Description }}</s>{{ else }}{{ .Description }}{{ end }} <code>{{ .CategoryKey }}</code></td>
+            <td>{{ range $i, $c := .Conditions }}{{ if $i }}; {{ end }}{{ $c.Field }} {{ $c.Op }} {{ $c.Value }}{{ if $c.Currency }} {{ $c.Currency }}{{ end }}{{ end }}</td>
+            <td>
+                <form method="post" action="{{ routePath "/ai-settings/watch/%d/toggle" .ID }}" class="inline-form">
+                    <input type="hidden" name="csrf" value="{{ $.csrf }}">
+                    <input type="hidden" name="enabled" value="{{ if .Enabled }}0{{ else }}1{{ end }}">
+                    <button type="submit" class="button">{{ if .Enabled }}{{ t "page.ai_settings.disable" }}{{ else }}{{ t "page.ai_settings.enable" }}{{ end }}</button>
+                </form>
+                <form method="post" action="{{ routePath "/ai-settings/watch/%d/delete" .ID }}" class="inline-form">
+                    <input type="hidden" name="csrf" value="{{ $.csrf }}">
+                    <button type="submit" class="button button-danger">{{ t "action.remove" }}</button>
+                </form>
+            </td>
+        </tr>
+        {{ end }}
+    </table>
+    {{ end }}
+    <label for="ai-watch-text">{{ t "page.ai_settings.watch_new" }}</label>
+    <input type="text" id="ai-watch-text" placeholder="{{ t "page.ai_settings.watch_new_placeholder" }}">
+    <div class="buttons">
+        <button type="button" class="button" id="ai-watch-parse" data-url="{{ routePath "/ai-settings/watch/parse" }}" data-label-loading="{{ t "page.ai_digest.generating_summary" }}">{{ t "page.ai_settings.watch_parse" }}</button>
+    </div>
+    <div id="ai-watch-draft-box" class="initially-hidden">
+        <p class="form-help">{{ t "page.ai_settings.draft_confirm_help" }}</p>
+        <textarea id="ai-watch-draft-json" rows="10" spellcheck="false"></textarea>
+        <div class="buttons">
+            <button type="button" class="button button-primary" id="ai-watch-save" data-url="{{ routePath "/ai-settings/watch/save" }}">{{ t "page.ai_settings.confirm_save" }}</button>
+        </div>
+    </div>
+    <p id="ai-watch-result" class="initially-hidden" role="status"></p>
+</section>
+
+<section id="ai-report" class="ai-settings-section">
+    <h2>{{ t "page.ai_settings.report" }}</h2>
+    {{ with .report.Metrics }}
+    <dl class="ai-processing-stats">
+        <div><dt>{{ t "page.ai_settings.leak_rate" }}</dt><dd>{{ printf "%.1f" (aiPercent .LeakRate) }}% <span class="ai-muted">({{ .VisibleRejected }}/{{ .VisibleSeen }})</span></dd></div>
+        <div><dt>{{ t "page.ai_settings.false_fold_rate" }}</dt><dd>{{ printf "%.1f" (aiPercent .FalseFoldRate) }}% <span class="ai-muted">({{ .FoldCorrections }}/{{ .FoldedReviewed }})</span></dd></div>
+        <div><dt>{{ t "page.ai_settings.exploration_rate" }}</dt><dd>{{ printf "%.1f" (aiPercent .ExplorationRate) }}% <span class="ai-muted">({{ .ExplorationHits }}/{{ .ExplorationSeen }})</span></dd></div>
+    </dl>
+    {{ if .ThumbDownReasons }}
+    <p>{{ t "page.ai_settings.reasons" }}: {{ range $reason, $count := .ThumbDownReasons }}<span class="ai-badge ai-badge-reason">{{ t (printf "ai.reason.%s" $reason) }} × {{ $count }}</span> {{ end }}</p>
+    {{ end }}
+    {{ end }}
+
+    <h3>{{ t "page.ai_settings.feed_report" }}</h3>
+    {{ if .report.Feeds }}
+    <table>
+        <tr><th>{{ t "page.ai_settings.feed" }}</th><th>{{ t "page.ai_settings.seen" }}</th><th>{{ t "page.ai_settings.reject_rate" }}</th><th>{{ t "page.ai_settings.unique_share" }}</th><th>{{ t "page.ai_settings.engage_rate" }}</th><th>{{ t "page.ai_settings.suggestion" }}</th></tr>
+        {{ range .report.Feeds }}
+        <tr>
+            <td><a href="{{ routePath "/feed/%d/entries" .FeedID }}">{{ .FeedTitle }}</a></td>
+            <td>{{ printf "%.0f" .Seen }}</td>
+            <td>{{ printf "%.0f" (aiPercent .RejectRate) }}% <span class="ai-muted">({{ printf "%.0f" (aiPercent .RejectLow) }}–{{ printf "%.0f" (aiPercent .RejectHigh) }}%)</span></td>
+            <td>{{ printf "%.0f" (aiPercent .UniqueShare) }}%</td>
+            <td>{{ printf "%.0f" (aiPercent .EngageRate) }}%</td>
+            <td>{{ if .Suggestion }}{{ t (printf "ai.feed_suggestion.%s" .Suggestion) }}{{ end }}</td>
+        </tr>
+        {{ end }}
+    </table>
+    {{ else }}
+    <p class="ai-muted">{{ t "page.ai_settings.no_data" }}</p>
+    {{ end }}
+
+    <h3>{{ t "page.ai_settings.model" }}</h3>
+    <p class="ai-muted">
+        {{ if .report.Model }}{{ t "page.ai_settings.model_version" .report.Model.Model.Version (.report.Model.TrainedAt.Format "2006-01-02 15:04") }}{{ else }}{{ t "page.ai_settings.model_cold_start" }}{{ end }}
+    </p>
+    <table>
+        <tr><th>{{ t "page.ai_settings.feature" }}</th><th>{{ t "page.ai_settings.weight" }}</th></tr>
+        {{ range .report.Weights }}
+        <tr><td>{{ t (printf "ai.feature.%s" .Feature) }}</td><td>{{ printf "%+.2f" .Mean }} <span class="ai-muted">± {{ printf "%.2f" .StdDev }}</span></td></tr>
+        {{ end }}
+    </table>
+    <div class="buttons">
+        <button type="button" class="button" id="ai-retrain" data-url="{{ routePath "/ai-settings/retrain" }}" data-label-loading="{{ t "confirm.loading" }}">{{ t "page.ai_settings.retrain" }}</button>
+    </div>
+    <p id="ai-retrain-result" class="initially-hidden" role="status"></p>
+</section>
+
+<section class="ai-settings-section">
+    <h2>{{ t "page.ai_settings.deliveries" }}</h2>
+    {{ if .deliveries }}
+    <table>
+        <tr><th>{{ t "page.ai_settings.delivery_time" }}</th><th>{{ t "page.ai_settings.delivery_channel" }}</th><th>{{ t "page.ai_settings.delivery_title" }}</th><th>{{ t "page.ai_settings.delivery_status" }}</th></tr>
+        {{ range .deliveries }}
+        <tr>
+            <td>{{ .UpdatedAt.Format "2006-01-02 15:04" }}</td>
+            <td>{{ t (printf "ai.push_channel.%s" .Channel) }}</td>
+            <td>{{ .Title }}</td>
+            <td>{{ t (printf "ai.delivery_status.%s" .Status) }}{{ if .LastError }} <span class="ai-error-text">{{ .LastError }}</span>{{ end }}</td>
+        </tr>
+        {{ end }}
+    </table>
+    {{ else }}
+    <p class="ai-muted">{{ t "page.ai_settings.no_data" }}</p>
+    {{ end }}
+</section>
+{{ end }}

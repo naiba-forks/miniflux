@@ -1,6 +1,6 @@
 # AI 个性化排序、去重与优惠通道设计
 
-状态：设计稿，待确认后分阶段实施。
+状态：P1–P6 已实现（分支 `ai-personalized-ranking`）。实现与设计的差异见 §16。
 
 ## 1. 背景与目标
 
@@ -357,3 +357,28 @@
   - 基准货币：设置项，用户自选。
   - 折叠阈值 0.6；弱负例权重 0.3；时间衰减半衰期 60 天；每日探索上限 5 篇。
   - 数据积累后用 §13 的重放结果调整默认值。
+
+## 16. 实现说明
+
+- 设置存于独立表 `ai_settings`，页面为 `/ai-settings`（设置菜单“AI 个性化”）；优惠页为 `/ai-deals`。
+- 折叠只由后验均值决定；Thompson 采样只用于把本该折叠的文章“试探”放出（受每日上限约束），不会随机折叠正常文章。
+- “已处理”的判断改为存在 `entry_ai_analysis` 行；升级后未读文章（包括已有旧摘要的）会被重新分析一次。
+- 推送失败只对明确失败重试（最多 3 次），超时记为“结果不确定”且不重发；测试通知不写投递记录。
+- 汇率来自 Frankfurter（欧洲央行），经 `HTTP_CLIENT_PROXY`（未配置时用环境代理），代理失败不直连；失败后 1 小时内不重试。
+
+### 向量服务部署示例（docker-compose）
+
+```yaml
+  llama-embedding:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    restart: unless-stopped
+    command: >
+      -m /models/Qwen3-Embedding-0.6B-Q8_0.gguf
+      --embedding --pooling last
+      --host 0.0.0.0 --port 8080 -c 8192
+    volumes:
+      - ./models:/models:ro
+    # 不发布端口，只在 compose 内网访问
+```
+
+Miniflux 设置页填写接口地址 `http://llama-embedding:8080/v1`、模型名任意（如 `qwen3-embedding-0.6b`），点“测试连接”会检查维度，并用一组中英文相似/不相似句子验证池化设置是否正确。若 Miniflux 配置了 `HTTP_PROXY` 环境变量，需要把 `llama-embedding` 加进 `NO_PROXY`。

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"time"
 
-	"miniflux.app/v2/internal/integration/ai"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/storage"
 )
@@ -21,9 +20,9 @@ const (
 	aiWorkerBatchSize = 10
 )
 
-// StartAISummaryWorker starts a background goroutine that continuously scans
-// for unread entries without AI summaries and generates them.
-// It processes all users with AI enabled, in batches of 10 entries per user per cycle.
+// StartAISummaryWorker starts a background goroutine that continuously
+// analyzes unread entries and runs the periodic AI jobs (model retraining,
+// exchange rates, push retries, auto-read and interest profiles).
 // The worker stops when the stop channel is closed.
 func StartAISummaryWorker(store *storage.Storage, stop <-chan struct{}) {
 	slog.Info("AI summary worker started")
@@ -47,8 +46,9 @@ func StartAISummaryWorker(store *storage.Storage, stop <-chan struct{}) {
 	}
 }
 
-// runAISummaryCycle iterates over all users, generates AI summaries for unsummarized
-// unread entries, and returns how many users were processed and entries summarized.
+// runAISummaryCycle iterates over all users, analyzes pending unread
+// entries and runs due periodic jobs. It returns how many users were
+// processed and entries analyzed.
 func runAISummaryCycle(store *storage.Storage) (int, int) {
 	users, err := store.Users()
 	if err != nil {
@@ -60,13 +60,9 @@ func runAISummaryCycle(store *storage.Storage) (int, int) {
 
 	usersProcessed := 0
 	totalEntriesSummarized := 0
+	fxRefreshed := false
 
 	for _, user := range users {
-		// Manual backfills own the user's AI queue while they are running.
-		if IsBackfillRunning(user.ID) {
-			continue
-		}
-
 		integration, err := store.Integration(user.ID)
 		if err != nil {
 			slog.Warn("AI summary worker: failed to load integration config",
@@ -76,29 +72,34 @@ func runAISummaryCycle(store *storage.Storage) (int, int) {
 			continue
 		}
 
-		if !integration.AIEnabled || integration.AIProviderURL == "" || integration.AIAPIKey == "" || integration.AIModel == "" {
+		if !aiIntegrationComplete(integration) {
 			continue
 		}
 
-		summarized := processUserEntries(store, user, integration)
-		if summarized > 0 {
+		// Exchange rates are global; refresh them at most once per cycle,
+		// only when an AI user exists.
+		if !fxRefreshed {
+			fxRefreshed = true
+			if err := RefreshAIFXRatesIfDue(store, time.Now()); err != nil {
+				slog.Warn("AI summary worker: exchange rate refresh failed", slog.Any("error", err))
+			}
+		}
+
+		// Manual backfills own the user's AI queue while they are running.
+		if !IsBackfillRunning(user.ID) {
+			summarized := processUserEntries(store, user, integration)
 			totalEntriesSummarized += summarized
 		}
+		runPeriodicAIJobs(store, user, integration, time.Now())
 		usersProcessed++
 	}
 
 	return usersProcessed, totalEntriesSummarized
 }
 
-// processUserEntries queries and summarizes unsummarized unread entries for a single user.
-// Returns the number of entries successfully summarized.
+// processUserEntries analyzes pending unread entries for a single user.
+// Returns the number of entries successfully analyzed.
 func processUserEntries(store *storage.Storage, user *model.User, integration *model.Integration) int {
-	client := ai.NewClient(
-		integration.AIProviderURL,
-		integration.AIAPIKey,
-		integration.AIModel,
-	)
-
 	entryBuilder := store.NewEntryQueryBuilder(user.ID)
 	entryBuilder.WithStatuses(model.EntryStatusUnread)
 	entryBuilder.WithoutAISummary()
@@ -124,59 +125,43 @@ func processUserEntries(store *storage.Storage, user *model.User, integration *m
 		return 0
 	}
 
-	summarized := 0
-	consecutiveErrors := 0
-	for _, entry := range entries {
-		setAIProcessingCurrentEntry(user.ID, entry.ID, entry.Title)
-		result, err := client.SummarizeEntry(entry.Title, entry.Content, entry.AISummary, user.Language)
-		if err != nil {
-			consecutiveErrors++
-			recordEntryAISummaryFailure(store, user.ID, entry.ID, err)
-			slog.Warn("AI summary worker: failed to summarize entry",
-				slog.Int64("user_id", user.ID),
-				slog.Int64("entry_id", entry.ID),
-				slog.String("entry_url", entry.URL),
-				slog.Any("error", err),
-			)
-			if consecutiveErrors >= model.MaxAISummaryFailures {
-				break
-			}
-			continue
-		}
-
-		if result == nil {
-			continue
-		}
-		consecutiveErrors = 0
-
-		now := time.Now()
-		entry.AISummary = result.Summary
-		entry.AIScore = result.Score
-		entry.AISummarizedAt = &now
-
-		if err := store.UpdateEntryAISummary(entry); err != nil {
-			recordEntryAISummaryFailure(store, user.ID, entry.ID, err)
-			slog.Warn("AI summary worker: failed to save summary",
-				slog.Int64("user_id", user.ID),
-				slog.Int64("entry_id", entry.ID),
-				slog.Any("error", err),
-			)
-			continue
-		}
-
-		summarized++
-		recordAIProcessingSuccess(user.ID)
+	processor, err := newAIEntryProcessor(store, integration, user.Language, false)
+	if err != nil {
+		recordAIProcessingFailure(user.ID, err)
+		finishAIProcessing(user.ID, AIProcessingStatusFailed, err)
+		return 0
 	}
-
-	state, _ := GetAIProcessingState(user.ID)
-	status := AIProcessingStatusCompleted
-	if state.Failed > 0 {
-		status = AIProcessingStatusCompletedWithErrors
-		if state.Processed == 0 {
-			status = AIProcessingStatusFailed
-		}
-	}
-	finishAIProcessing(user.ID, status, nil)
-
+	summarized, processErr := processAIEntries(store, processor, entries, nil)
+	finishAIProcessingFromState(user.ID, processErr)
 	return summarized
+}
+
+// runPeriodicAIJobs runs jobs that are due for a user. Each job logs its
+// own errors; one failing job does not block the others.
+func runPeriodicAIJobs(store *storage.Storage, user *model.User, integration *model.Integration, now time.Time) {
+	if err := RetrainAIRankingModelIfDue(store, user.ID, now); err != nil {
+		slog.Warn("AI ranking: nightly retraining failed", slog.Int64("user_id", user.ID), slog.Any("error", err))
+	}
+	RetryAIPushDeliveries(store, user, now)
+	if err := autoReadFoldedEntries(store, user.ID, now); err != nil {
+		slog.Warn("AI ranking: auto-read of folded entries failed", slog.Int64("user_id", user.ID), slog.Any("error", err))
+	}
+	if err := RefreshAIInterestProfileIfDue(store, user, integration, now); err != nil {
+		slog.Warn("AI ranking: interest profile refresh failed", slog.Int64("user_id", user.ID), slog.Any("error", err))
+	}
+}
+
+// autoReadFoldedEntries marks old folded entries as read when the user
+// enabled it. It produces no feedback events: nobody saw these entries.
+func autoReadFoldedEntries(store *storage.Storage, userID int64, now time.Time) error {
+	settings, err := store.AISettings(userID)
+	if err != nil || settings.AutoReadFoldedDays <= 0 {
+		return err
+	}
+	ids, err := store.AIEntriesForAutoRead(userID, now.Add(-time.Duration(settings.AutoReadFoldedDays)*24*time.Hour))
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	_, err = store.SetEntriesStatusAndCountVisible(userID, ids, model.EntryStatusRead)
+	return err
 }

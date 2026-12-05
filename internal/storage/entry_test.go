@@ -16,8 +16,10 @@ func TestWithoutAISummaryEnforcesPersistentRetryLimit(t *testing.T) {
 	builder := &EntryQueryBuilder{}
 	builder.WithoutAISummary()
 
+	// Processed means "has a structured analysis"; a legacy ai_summary alone
+	// must not hide an entry from the analysis queue.
 	expected := []string{
-		"e.ai_summary = ''",
+		"NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id)",
 		fmt.Sprintf("e.ai_failure_count < %d", model.MaxAISummaryFailures),
 	}
 	for _, condition := range expected {

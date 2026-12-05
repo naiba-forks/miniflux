@@ -95,11 +95,12 @@
     <div class="pagination-top">
         {{ template "pagination" .pagination }}
     </div>
-    <div class="items">
+    <div class="items"{{ if .ai.Active }} data-ai-page="feed"{{ end }}>
         {{ range .entries }}
+        {{ $insight := index $.ai.Insights .ID }}
         <article
             class="item entry-item {{ if $.user.EntrySwipe }}entry-swipe{{ end }} item-status-{{ .Status }}"
-            data-id="{{ .ID }}"
+            data-id="{{ .ID }}"{{ template "ai_item_attributes" $insight }}
             aria-labelledby="entry-title-{{ .ID }}"
             tabindex="-1"
         >
@@ -128,6 +129,7 @@
                     </a>
                 </span>
             </header>
+            {{ template "ai_entry_insight" dict "insight" $insight }}
             {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry }}
         </article>
         {{ end }}
@@ -152,5 +154,6 @@
         {{ template "pagination" .pagination }}
     </div>
 {{ end }}
+{{ if .ai.Active }}{{ template "ai_folded_section" . }}{{ end }}
 
 {{ end }}

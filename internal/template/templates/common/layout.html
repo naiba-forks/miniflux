@@ -42,6 +42,7 @@
     data-webauthn-delete-all-url="{{ routePath "/webauthn/deleteall" }}"
     {{ end }}
     {{ if .user }}
+    data-ai-feedback-url="{{ routePath "/ai-feedback" }}"
     data-ai-page-summary-url="{{ routePath "/ai-page-summary" }}"
     data-ai-page-summary-status-url="{{ routePath "/ai-page-summary-status" }}"
     data-ai-backfill-status-url="{{ routePath "/ai-backfill-status" }}"
@@ -61,13 +62,14 @@
     <header class="header">
         <nav>
             <div class="logo" data-toggle-button-label="{{ t "menu.title" }}">
-                <a aria-label="{{ t "menu.home_page" }}" href="{{ routePath (printf "/%s" .user.DefaultHomePage) }}">
+                <a aria-label="{{ t "menu.home_page" }}" href="{{ if and .hideUnreadNav (eq .user.DefaultHomePage "unread") }}{{ routePath "/ai-digest" }}{{ else }}{{ routePath (printf "/%s" .user.DefaultHomePage) }}{{ end }}">
                     Mini<span>flux</span>
                 </a>
                 {{ icon "chevron-down"}}
             </div>
             <ul id="header-menu">
-                <li {{ if eq .menu "unread" }}class="active"{{ end }} title="{{ t "tooltip.keyboard_shortcuts" "g u" }}">
+                {{/* While AI ranking works the AI page replaces Unread; the link stays in the DOM (hidden) so the "g u" shortcut still works. */}}
+                <li class="{{ if eq .menu "unread" }}active{{ end }}{{ if .hideUnreadNav }} initially-hidden{{ end }}" title="{{ t "tooltip.keyboard_shortcuts" "g u" }}">
                     <a href="{{ routePath "/unread" }}"
                         data-page="unread"
                         {{ if gt .countUnread 0 }}
@@ -190,6 +192,7 @@
                 <li>{{ t "page.keyboard_shortcuts.mark_page_as_read" }} = <strong>A</strong></li>
                 <li>{{ t "page.keyboard_shortcuts.download_content" }} = <strong>d</strong></li>
                 <li>{{ t "page.keyboard_shortcuts.toggle_star_status" }} = <strong>f</strong></li>
+                <li>{{ t "page.keyboard_shortcuts.ai_thumb_down" }} = <strong>x</strong></li>
                 <li>{{ t "page.keyboard_shortcuts.save_article" }} = <strong>s</strong></li>
                 <li>{{ t "page.keyboard_shortcuts.toggle_entry_attachments" }} = <strong>a</strong></li>
                 <li>{{ t "page.keyboard_shortcuts.scroll_item_to_top" }} = <strong>z + t</strong></li>

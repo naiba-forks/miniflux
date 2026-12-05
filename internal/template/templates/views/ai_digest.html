@@ -6,9 +6,9 @@
         {{ t "page.ai_digest.title" }}
         <span aria-hidden="true"> ({{ .total }})</span>
     </h1>
-    {{ if .entries }}
     <nav aria-label="{{ t "page.ai_digest.title" }} {{ t "menu.title" }}">
         <ul>
+            {{ if .entries }}
             <li>
                 <button
                     class="page-button"
@@ -24,7 +24,7 @@
                     class="page-button"
                     data-confirm="true"
                     data-url="{{ routePath "/mark-all-as-read" }}"
-                    data-redirect-url="{{ routePath "/unread" }}"
+                    data-redirect-url="{{ routePath "/ai-digest" }}"
                     data-label-question="{{ t "confirm.question" }}"
                     data-label-yes="{{ t "confirm.yes" }}"
                     data-label-no="{{ t "confirm.no" }}"
@@ -39,13 +39,29 @@
                     data-label-error="{{ t "error.http_internal_server_error" }}"
                 >{{ t "page.ai_digest.generate_summary" }}</button>
             </li>
+            {{ end }}
+            <li>
+                <a class="page-link" href="{{ routePath "/ai-deals" }}">🏷️ {{ t "page.ai_deals.title" }}</a>
+            </li>
+            <li>
+                <a class="page-link" href="{{ routePath "/ai-settings" }}">{{ icon "settings" }}{{ t "page.ai_settings.title" }}</a>
+            </li>
         </ul>
     </nav>
-    {{ end }}
 </section>
 {{ end }}
 
 {{ define "content"}}
+{{ template "ai_health_banner" .ai.Health }}
+
+{{ with .overview }}
+<p class="ai-overview" role="status">
+    {{ t "ai.overview" .Unread .Visible .DealsMatched .Folded .Minutes }}
+    {{ if gt .Pending 0 }}<span class="ai-muted">· {{ plural "ai.overview_pending" .Pending .Pending }}</span>{{ end }}
+    {{ if gt .Failed 0 }}<span class="ai-muted">· {{ plural "ai.overview_failed" .Failed .Failed }}</span>{{ end }}
+</p>
+{{ end }}
+
 {{ if not .entries }}
     <p role="alert" class="alert alert-info">{{ t "alert.no_ai_digest_entry" }}</p>
 {{ else }}
@@ -63,11 +79,13 @@
     <div class="pagination-top">
         {{ template "pagination" .pagination -}}
     </div>
-    <div class="items hide-read-items">
+{{ end }}
+    <div class="items hide-read-items" data-ai-page="ai-digest">
         {{ range .entries }}
+        {{ $insight := index $.ai.Insights .ID }}
         <article
             class="item entry-item {{ if $.user.EntrySwipe }}entry-swipe{{ end }} item-status-{{ .Status }}"
-            data-id="{{ .ID }}"
+            data-id="{{ .ID }}"{{ template "ai_item_attributes" $insight }}
             aria-labelledby="entry-title-{{ .ID }}"
             tabindex="-1"
         >
@@ -86,18 +104,41 @@
                     </a>
                 </span>
             </header>
-            {{ if .AISummary }}
-            <div class="item-ai-summary" dir="auto">
-                <span class="ai-score ai-score-{{ if ge .AIScore 8 }}high{{ else if ge .AIScore 5 }}medium{{ else }}low{{ end }}" title="{{ t "entry.ai_score" }}" aria-label="{{ t "entry.ai_score" }} {{ .AIScore }}/10">{{ .AIScore }}/10</span>
-                <p>{{ .AISummary }}</p>
-            </div>
-            {{ end }}
+            {{ template "ai_entry_insight" dict "insight" $insight }}
             {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry }}
         </article>
         {{ end }}
     </div>
+
+    {{ template "ai_folded_section" . }}
+
+    {{ if .pendingEntries }}
+    <details class="ai-folded-section ai-pending-section">
+        <summary>{{ plural "ai.pending_count" .pendingTotal .pendingTotal }}</summary>
+        <ul class="ai-folded-list">
+            {{ range .pendingEntries }}
+            <li><a href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a> <span class="ai-muted">— {{ .Feed.Title }}</span></li>
+            {{ end }}
+        </ul>
+    </details>
+    {{ end }}
+
+    {{ if .failedEntries }}
+    <details class="ai-folded-section ai-failed-section" open>
+        <summary>{{ plural "ai.failed_count" .failedTotal .failedTotal }}</summary>
+        <ul class="ai-folded-list">
+            {{ range .failedEntries }}
+            <li data-ai-failed-id="{{ .ID }}">
+                <a href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a> <span class="ai-muted">— {{ .Feed.Title }}</span>
+                <p class="ai-folded-summary ai-error-text">{{ index $.failures .ID }}</p>
+            </li>
+            {{ end }}
+        </ul>
+    </details>
+    {{ end }}
+
+{{ if .entries }}
     <section class="page-footer">
-        {{ if .entries }}
         <ul>
             <li>
                 <button
@@ -112,7 +153,6 @@
                 </button>
             </li>
         </ul>
-        {{ end }}
     </section>
     <div class="pagination-bottom">
         {{ template "pagination" .pagination }}

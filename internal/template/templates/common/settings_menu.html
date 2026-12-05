@@ -12,6 +12,9 @@
         <li>
             <a href="{{ routePath "/integrations" }}">{{ icon "third-party-services" }}{{ t "menu.integrations" }}</a>
         </li>
+        <li>
+            <a href="{{ routePath "/ai-settings" }}">{{ icon "brain" }}{{ t "page.ai_settings.title" }}</a>
+        </li>
         {{ if apiEnabled }}
         <li>
             <a href="{{ routePath "/keys" }}">{{ icon "api" }}{{ t "menu.api_keys" }}</a>
