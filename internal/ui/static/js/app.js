@@ -1704,7 +1704,8 @@ function aiDisplayContext(element) {
 function handleAIThumbDown(button) {
     const entryID = parseInt(button.dataset.aiThumbDown, 10);
     const eventType = button.dataset.aiEvent;
-    const picker = button.parentElement.querySelector(".ai-reason-picker");
+    // The reason picker sits below the meta line of the same item.
+    const picker = button.closest(".item")?.querySelector(".item-ai-reasons");
     const label = button.querySelector(".ai-thumb-down-label");
     const active = button.getAttribute("aria-pressed") === "true";
 
@@ -1712,7 +1713,6 @@ function handleAIThumbDown(button) {
         if (eventType !== "thumb_down") return;
         sendAIFeedback([{ entry_id: entryID, event_type: "thumb_down_revoked", context: aiDisplayContext(button) }]).then(() => {
             button.setAttribute("aria-pressed", "false");
-            button.classList.remove("ai-thumb-down-active");
             picker?.classList.add("initially-hidden");
             if (label) label.textContent = button.dataset.labelDefault;
         });
@@ -1721,7 +1721,6 @@ function handleAIThumbDown(button) {
 
     sendAIFeedback([{ entry_id: entryID, event_type: eventType, context: aiDisplayContext(button) }]).then(() => {
         button.setAttribute("aria-pressed", "true");
-        button.classList.add("ai-thumb-down-active");
         if (label) label.textContent = button.dataset.labelActive;
         picker?.classList.remove("initially-hidden");
     }).catch((error) => showToastNotification("read", error.message));
@@ -1733,8 +1732,8 @@ function handleAIThumbDown(button) {
  * @param {Element} reasonButton
  */
 function handleAIThumbDownReason(reasonButton) {
-    const picker = reasonButton.closest(".ai-reason-picker");
-    const button = picker.parentElement.querySelector("[data-ai-thumb-down]");
+    const picker = reasonButton.closest(".item-ai-reasons");
+    const button = picker.closest(".item").querySelector("[data-ai-thumb-down]");
     const entryID = parseInt(button.dataset.aiThumbDown, 10);
     sendAIFeedback([{ entry_id: entryID, event_type: button.dataset.aiEvent, reason: reasonButton.dataset.aiReason, context: aiDisplayContext(button) }]).then(() => {
         picker.classList.add("initially-hidden");
@@ -1754,14 +1753,14 @@ function initializeAIRankingHandlers() {
     if (!document.body.dataset.aiFeedbackUrl) return;
 
     onClick("button[data-ai-thumb-down]", (event) => handleAIThumbDown(event.target.closest("button")));
-    onClick(".ai-reason-picker button[data-ai-reason]", (event) => handleAIThumbDownReason(event.target));
+    onClick(".item-ai-reasons button[data-ai-reason]", (event) => handleAIThumbDownReason(event.target));
 
     onClick("button[data-ai-unfold]", (event) => {
         const button = event.target;
         const entryID = parseInt(button.dataset.aiUnfold, 10);
         sendAIFeedback([{ entry_id: entryID, event_type: "unfold_correction", context: aiDisplayContext(button) }]).then(() => {
             button.disabled = true;
-            button.closest(".ai-folded-row")?.classList.add("ai-folded-row-corrected");
+            button.closest(".ai-compact-item")?.classList.add("ai-compact-item-corrected");
         }).catch((error) => showToastNotification("read", error.message));
     });
 
@@ -1852,34 +1851,6 @@ function initializeAISettingsPage() {
     bindAIAsyncButton("ai-retrain", "ai-retrain-result", async (button) => {
         const data = await postAIJSON(button.dataset.url, {});
         return data.trained ? `✓ v${data.version}` : "—";
-    });
-
-    bindAIAsyncButton("ai-category-draft", "ai-category-result", async (button) => {
-        const draft = await postAIJSON(button.dataset.url, { text: document.getElementById("ai-category-description").value });
-        document.getElementById("ai-category-draft-json").value = JSON.stringify(draft, null, 2);
-        document.getElementById("ai-category-draft-box").classList.remove("initially-hidden");
-        return "";
-    });
-
-    bindAIAsyncButton("ai-category-save", "ai-category-result", async (button) => {
-        const definition = JSON.parse(document.getElementById("ai-category-draft-json").value);
-        await postAIJSON(button.dataset.url, definition);
-        window.location.reload();
-        return "✓";
-    });
-
-    bindAIAsyncButton("ai-watch-parse", "ai-watch-result", async (button) => {
-        const watch = await postAIJSON(button.dataset.url, { text: document.getElementById("ai-watch-text").value });
-        document.getElementById("ai-watch-draft-json").value = JSON.stringify(watch, null, 2);
-        document.getElementById("ai-watch-draft-box").classList.remove("initially-hidden");
-        return "";
-    });
-
-    bindAIAsyncButton("ai-watch-save", "ai-watch-result", async (button) => {
-        const watch = JSON.parse(document.getElementById("ai-watch-draft-json").value);
-        await postAIJSON(button.dataset.url, watch);
-        window.location.reload();
-        return "✓";
     });
 }
 

@@ -65,7 +65,6 @@ func runAISummaryCycle(store *storage.Storage) (int, int) {
 
 	usersProcessed := 0
 	totalEntriesSummarized := 0
-	fxRefreshed := false
 
 	for _, user := range users {
 		integration, err := store.Integration(user.ID)
@@ -79,15 +78,6 @@ func runAISummaryCycle(store *storage.Storage) (int, int) {
 
 		if !aiIntegrationComplete(integration) {
 			continue
-		}
-
-		// Exchange rates are global; refresh them at most once per cycle,
-		// only when an AI user exists.
-		if !fxRefreshed {
-			fxRefreshed = true
-			if err := RefreshAIFXRatesIfDue(store, time.Now()); err != nil {
-				slog.Warn("AI summary worker: exchange rate refresh failed", slog.Any("error", err))
-			}
 		}
 
 		// Manual backfills own the user's AI queue while they are running.

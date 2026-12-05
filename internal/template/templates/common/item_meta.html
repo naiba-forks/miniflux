@@ -1,7 +1,4 @@
 {{ define "item_meta" -}}
-{{ if gt .entry.AIScore 0 }}
-<span class="ai-score ai-score-{{ if ge .entry.AIScore 8 }}high{{ else if ge .entry.AIScore 5 }}medium{{ else }}low{{ end }}" title="{{ t "entry.ai_score" }}" aria-label="{{ t "entry.ai_score" }} {{ .entry.AIScore }}/10">{{ .entry.AIScore }}/10</span>
-{{ end }}
 <div class="item-meta">
     <ul class="item-meta-info">
         <li class="item-meta-info-title">
@@ -13,6 +10,13 @@
         {{ if and .user.ShowReadingTime (gt .entry.ReadingTime 0) -}}
         <li class="item-meta-info-reading-time">
             <span>{{ plural "entry.estimated_reading_time" .entry.ReadingTime .entry.ReadingTime }}</span>
+        </li>
+        {{ end -}}
+        {{ if gt .entry.AIScore 0 -}}
+        {{/* The tooltip lists what moved the score (personalized ranking). */}}
+        <li class="item-meta-info-ai-score" title="{{ t "entry.ai_score" }}{{ with .aiInsight }}{{ range $i, $r := .Reasons }}{{ if $i }}, {{ else }}: {{ end }}{{ t (printf "ai.feature.%s" $r.Feature) }} {{ printf "%+.1f" $r.Value }}{{ end }}{{ end }}">
+            <span class="item-ai-score item-ai-score-{{ if ge .entry.AIScore 8 }}high{{ else if ge .entry.AIScore 5 }}medium{{ else }}low{{ end }}">{{ t "entry.ai_score_value" .entry.AIScore }}</span>
+            {{- with .aiInsight }}{{ if .Exploration }} · <span title="{{ t "ai.exploration_hint" }}">{{ t "ai.exploration_label" }}</span>{{ end }}{{ end }}
         </li>
         {{ end -}}
     </ul>
@@ -39,6 +43,19 @@
                 data-value="{{ if .entry.Starred }}star{{ else }}unstar{{ end }}"
                 >{{ if .entry.Starred }}{{ icon "unstar" }}{{ else }}{{ icon "star" }}{{ end }}<span class="icon-label">{{ if .entry.Starred }}{{ t "entry.starred.toggle.off" }}{{ else }}{{ t "entry.starred.toggle.on" }}{{ end }}</span></button>
         </li>
+        {{ with .aiInsight }}
+        <li class="item-meta-icons-ai-feedback">
+            <button
+                aria-describedby="entry-title-{{ .EntryID }}"
+                title="{{ t "ai.thumb_down_hint" }}"
+                data-ai-thumb-down="{{ .EntryID }}"
+                data-ai-event="thumb_down"
+                aria-pressed="{{ if .ThumbedDown }}true{{ else }}false{{ end }}"
+                data-label-default="{{ t "ai.thumb_down" }}"
+                data-label-active="{{ t "ai.thumb_down_undo" }}"
+                >{{ icon "thumb-down" }}<span class="icon-label ai-thumb-down-label">{{ if .ThumbedDown }}{{ t "ai.thumb_down_undo" }}{{ else }}{{ t "ai.thumb_down" }}{{ end }}</span></button>
+        </li>
+        {{ end }}
         {{ if .entry.ShareCode }}
             <li class="item-meta-icons-share">
                 <a href="{{ routePath "/share/%s" .entry.ShareCode }}"

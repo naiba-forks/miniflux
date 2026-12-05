@@ -23,13 +23,13 @@ func (s *Storage) AISettings(userID int64) (*model.AISettings, error) {
 	err := s.db.QueryRow(`
 		SELECT embedding_url, embedding_model, embedding_api_key, fold_threshold, weak_negative_weight,
 			decay_half_life_days, daily_exploration_limit, dedup_threshold, dedup_window_hours,
-			auto_read_folded_days, base_currency, push_channels, push_daily_limit, push_high_value_enabled,
+			auto_read_folded_days, push_channels, push_daily_limit, push_high_value_enabled,
 			push_quiet_start, push_quiet_end, interest_profile, interest_profile_generated_at, interest_profile_edited
 		FROM ai_settings WHERE user_id=$1
 	`, userID).Scan(
 		&settings.EmbeddingURL, &settings.EmbeddingModel, &settings.EmbeddingAPIKey, &settings.FoldThreshold,
 		&settings.WeakNegativeWeight, &settings.DecayHalfLifeDays, &settings.DailyExplorationLimit,
-		&settings.DedupThreshold, &settings.DedupWindowHours, &settings.AutoReadFoldedDays, &settings.BaseCurrency,
+		&settings.DedupThreshold, &settings.DedupWindowHours, &settings.AutoReadFoldedDays,
 		pq.Array(&settings.PushChannels), &settings.PushDailyLimit, &settings.PushHighValueEnabled,
 		&settings.PushQuietStart, &settings.PushQuietEnd, &settings.InterestProfile, &generatedAt,
 		&settings.InterestProfileEdited,
@@ -54,23 +54,23 @@ func (s *Storage) UpdateAISettings(settings *model.AISettings) error {
 	_, err := s.db.Exec(`
 		INSERT INTO ai_settings (user_id, embedding_url, embedding_model, embedding_api_key, fold_threshold,
 			weak_negative_weight, decay_half_life_days, daily_exploration_limit, dedup_threshold, dedup_window_hours,
-			auto_read_folded_days, base_currency, push_channels, push_daily_limit, push_high_value_enabled,
+			auto_read_folded_days, push_channels, push_daily_limit, push_high_value_enabled,
 			push_quiet_start, push_quiet_end, interest_profile, interest_profile_generated_at, interest_profile_edited, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now())
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,now())
 		ON CONFLICT (user_id) DO UPDATE SET
 			embedding_url=EXCLUDED.embedding_url, embedding_model=EXCLUDED.embedding_model,
 			embedding_api_key=EXCLUDED.embedding_api_key, fold_threshold=EXCLUDED.fold_threshold,
 			weak_negative_weight=EXCLUDED.weak_negative_weight, decay_half_life_days=EXCLUDED.decay_half_life_days,
 			daily_exploration_limit=EXCLUDED.daily_exploration_limit, dedup_threshold=EXCLUDED.dedup_threshold,
 			dedup_window_hours=EXCLUDED.dedup_window_hours, auto_read_folded_days=EXCLUDED.auto_read_folded_days,
-			base_currency=EXCLUDED.base_currency, push_channels=EXCLUDED.push_channels,
+			push_channels=EXCLUDED.push_channels,
 			push_daily_limit=EXCLUDED.push_daily_limit, push_high_value_enabled=EXCLUDED.push_high_value_enabled,
 			push_quiet_start=EXCLUDED.push_quiet_start, push_quiet_end=EXCLUDED.push_quiet_end,
 			interest_profile=EXCLUDED.interest_profile, interest_profile_generated_at=EXCLUDED.interest_profile_generated_at,
 			interest_profile_edited=EXCLUDED.interest_profile_edited, updated_at=now()
 	`, settings.UserID, settings.EmbeddingURL, settings.EmbeddingModel, settings.EmbeddingAPIKey, settings.FoldThreshold,
 		settings.WeakNegativeWeight, settings.DecayHalfLifeDays, settings.DailyExplorationLimit, settings.DedupThreshold,
-		settings.DedupWindowHours, settings.AutoReadFoldedDays, settings.BaseCurrency, pq.Array(settings.PushChannels),
+		settings.DedupWindowHours, settings.AutoReadFoldedDays, pq.Array(settings.PushChannels),
 		settings.PushDailyLimit, settings.PushHighValueEnabled, settings.PushQuietStart, settings.PushQuietEnd,
 		settings.InterestProfile, settings.InterestProfileGeneratedAt, settings.InterestProfileEdited)
 	if err != nil {
@@ -79,23 +79,11 @@ func (s *Storage) UpdateAISettings(settings *model.AISettings) error {
 	return nil
 }
 
-// AIDealObservationRow is a normalized deal stored with an analysis.
-type AIDealObservationRow struct {
-	// Unstructured marks a deal without extracted fields: price and
-	// comparable price are stored as NULL.
-	Unstructured       bool
-	Observation        *airanking.DealObservation
-	ComparableInBase   *float64
-	ComparableCurrency string
-	FXDate             *time.Time
-	MatchedWatchIDs    []int64
-}
-
 // SaveEntryAIResult stores the analysis, ranking decision, legacy summary
-// fields and the deal observation of an entry in one transaction. Frozen
+// fields and the watch matches of an entry in one transaction. Frozen
 // entries keep their folded state and rank (the list must not jump while
 // the user reads it); only an explicit force refresh unfreezes them.
-func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAnalysis, legacyScore int, deal *AIDealObservationRow, unfreeze bool) error {
+func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAnalysis, legacyScore int, watchMatches []model.AIWatchMatch, unfreeze bool) error {
 	analysisJSON, err := json.Marshal(result.Analysis)
 	if err != nil {
 		return fmt.Errorf("store: unable to encode AI analysis: %v", err)
@@ -145,38 +133,16 @@ func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAna
 		return fmt.Errorf("store: unable to save AI analysis for entry #%d: %v", entry.ID, err)
 	}
 
-	if deal == nil {
-		if _, err := tx.Exec(`DELETE FROM ai_deal_observations WHERE entry_id=$1`, entry.ID); err != nil {
-			return fmt.Errorf("store: unable to clear deal observation: %v", err)
-		}
-	} else {
-		// pq encodes a nil slice as NULL; a deal that matched no watch must
-		// be stored as an empty array (the column is NOT NULL).
-		matchedWatchIDs := deal.MatchedWatchIDs
-		if matchedWatchIDs == nil {
-			matchedWatchIDs = []int64{}
-		}
-		var price *float64
-		if !deal.Unstructured {
-			price = &deal.Observation.Price.Amount
-		}
-		fieldsJSON, err := json.Marshal(deal.Observation.Fields)
-		if err != nil {
-			return fmt.Errorf("store: unable to encode deal fields: %v", err)
-		}
+	// A re-analysis replaces the previous matches of the entry.
+	if _, err := tx.Exec(`DELETE FROM entry_ai_watch_matches WHERE user_id=$1 AND entry_id=$2`, entry.UserID, entry.ID); err != nil {
+		return fmt.Errorf("store: unable to clear watch matches: %v", err)
+	}
+	for _, match := range watchMatches {
 		if _, err := tx.Exec(`
-			INSERT INTO ai_deal_observations (entry_id, user_id, category_key, category_version, fields, group_key,
-				deal_key, price, currency, comparable_price, comparable_currency, fx_date, expires_at, matched_watch_ids, observed_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())
-			ON CONFLICT (entry_id) DO UPDATE SET category_key=EXCLUDED.category_key,
-				category_version=EXCLUDED.category_version, fields=EXCLUDED.fields, group_key=EXCLUDED.group_key,
-				deal_key=EXCLUDED.deal_key, price=EXCLUDED.price, currency=EXCLUDED.currency,
-				comparable_price=EXCLUDED.comparable_price, comparable_currency=EXCLUDED.comparable_currency,
-				fx_date=EXCLUDED.fx_date, expires_at=EXCLUDED.expires_at, matched_watch_ids=EXCLUDED.matched_watch_ids
-		`, entry.ID, entry.UserID, deal.Observation.CategoryKey, deal.Observation.CategoryVersion, fieldsJSON,
-			deal.Observation.GroupKey, deal.Observation.DealKey, price, deal.Observation.Price.Currency,
-			deal.ComparableInBase, deal.ComparableCurrency, deal.FXDate, deal.Observation.ExpiresAt, pq.Array(matchedWatchIDs)); err != nil {
-			return fmt.Errorf("store: unable to save deal observation: %v", err)
+			INSERT INTO entry_ai_watch_matches (entry_id, watch_id, user_id, reason)
+			SELECT $1, id, user_id, $3 FROM ai_watches WHERE id=$2 AND user_id=$4
+		`, entry.ID, match.WatchID, match.Reason, entry.UserID); err != nil {
+			return fmt.Errorf("store: unable to save watch match: %v", err)
 		}
 	}
 
@@ -272,7 +238,7 @@ func (s *Storage) UpdateEntryAIDecision(userID, entryID int64, decision airankin
 	if err != nil {
 		return fmt.Errorf("store: unable to update AI decision for entry #%d: %v", entryID, err)
 	}
-	_, err = s.db.Exec(`UPDATE entries SET ai_score=$1 WHERE id=$2 AND user_id=$3`, airanking.LegacyScore(decision.PReject), entryID, userID)
+	_, err = s.db.Exec(`UPDATE entries SET ai_score=$1 WHERE id=$2 AND user_id=$3`, decision.DisplayScore(), entryID, userID)
 	return err
 }
 

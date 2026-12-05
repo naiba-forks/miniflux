@@ -130,6 +130,13 @@ func (h *handler) aiTestConnection(w http.ResponseWriter, r *http.Request) {
 	req.ProviderURL = strings.TrimSpace(req.ProviderURL)
 	req.APIKey = strings.TrimSpace(req.APIKey)
 	req.Model = strings.TrimSpace(req.Model)
+	// The settings page never echoes the stored key; an empty field means
+	// "use the stored key".
+	if req.APIKey == "" {
+		if stored, err := h.store.Integration(request.UserID(r)); err == nil {
+			req.APIKey = stored.AIAPIKey
+		}
+	}
 	if req.ProviderURL == "" || req.APIKey == "" || req.Model == "" {
 		response.JSONBadRequest(w, r, errors.New("provider URL, API key, and model are required"))
 		return

@@ -5,7 +5,6 @@ package integration_test
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -27,19 +26,19 @@ func TestAIPipelineEndToEnd(t *testing.T) {
 	if len(analyses) != 8 {
 		t.Fatalf("expected 8 analyzed entries (all but the broken one), got %d", len(analyses))
 	}
-	unstructured, err := f.Store.AIDealRows(f.User.ID, []int64{f.ID("Mega sale on hosting plans")})
-	if err != nil || unstructured[f.ID("Mega sale on hosting plans")] == nil {
-		t.Fatalf("a deal without structured fields must still go to the deals channel: %+v (%v)", unstructured, err)
+	mega, vps, frankfurt := f.ID("Mega sale on hosting plans"), f.ID("VPS Tokyo offer"), f.ID("Frankfurt server sale")
+	if analyses[mega].Folded {
+		t.Fatal("an entry matching a watch must never be folded, even when it looks like junk")
 	}
-	if row := unstructured[f.ID("Mega sale on hosting plans")]; row.ComparablePrice != nil || row.Currency != "" {
-		t.Fatalf("an unstructured deal has no price to compare: %+v", row)
+	matches, err := f.Store.EntryAIWatchMatches(f.User.ID, []int64{mega, vps, frankfurt})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if analyses[f.ID("Mega sale on hosting plans")].Folded {
-		t.Fatal("deals are never folded as advertorials")
+	if got := matches[vps]; len(got) != 1 || got[0].WatchID != f.WatchID || got[0].Reason != "A Japan VPS under 30 USD" || got[0].Condition != "Cheap hosting or VPS offers" {
+		t.Fatalf("watch match not stored with its condition and reason: %+v", got)
 	}
-	unmatched, err := f.Store.AIDealRows(f.User.ID, []int64{f.ID("Frankfurt server sale")})
-	if err != nil || unmatched[f.ID("Frankfurt server sale")] == nil || len(unmatched[f.ID("Frankfurt server sale")].MatchedWatchIDs) != 0 {
-		t.Fatalf("a deal matching no watch must be stored with an empty watch list: %+v (%v)", unmatched, err)
+	if len(matches[frankfurt]) != 0 {
+		t.Fatalf("a watch ID invented by the model must be dropped: %+v", matches[frankfurt])
 	}
 	if _, ok := analyses[f.ID("Broken article")]; ok {
 		t.Fatal("an invalid model response must not produce an analysis")
@@ -73,18 +72,18 @@ func TestAIPipelineEndToEnd(t *testing.T) {
 	}
 
 	mainIDs, err := f.Store.NewEntryQueryBuilder(f.User.ID).WithStatuses(model.EntryStatusUnread).
-		WithAIMainList(true).WithAIPinnedDealsFirst().WithAIRankSorting().GetEntryIDs()
+		WithAIMainList(true).WithAIPinnedWatchesFirst().WithAIRankSorting().GetEntryIDs()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mainIDs) == 0 || mainIDs[0] != f.ID("VPS Tokyo offer") {
-		t.Fatalf("a deal matching a watch must be pinned first, got %v", mainIDs)
+	if len(mainIDs) < 2 || !((mainIDs[0] == vps && mainIDs[1] == mega) || (mainIDs[0] == mega && mainIDs[1] == vps)) {
+		t.Fatalf("entries matching a watch must be pinned first, got %v", mainIDs)
 	}
 	inMain := map[int64]bool{}
 	for _, id := range mainIDs {
 		inMain[id] = true
 	}
-	if inMain[f.ID("Junk buy now")] || inMain[f.ID("Broken article")] || inMain[f.ID("Frankfurt server sale")] || inMain[f.ID("Mega sale on hosting plans")] {
+	if inMain[f.ID("Junk buy now")] || inMain[f.ID("Broken article")] {
 		t.Fatal("folded and unprocessed entries must not be in the AI main list")
 	}
 	if inMain[f.ID("Story A first")] == inMain[f.ID("Story A copy")] {
@@ -104,29 +103,20 @@ func TestAIPipelineEndToEnd(t *testing.T) {
 		t.Fatal("unprocessed entries must stay visible on category and feed pages")
 	}
 
-	deals, err := f.Store.AIDealRows(f.User.ID, []int64{f.ID("VPS Tokyo offer")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deal := deals[f.ID("VPS Tokyo offer")]
-	if deal == nil || len(deal.MatchedWatchIDs) != 1 || deal.MatchedWatchIDs[0] != f.WatchID || deal.ComparablePrice == nil || math.Abs(*deal.ComparablePrice-10) > 1e-9 {
-		t.Fatalf("deal not stored or not matched: %+v", deal)
-	}
-
 	messages := f.Gotify.All()
-	if len(messages) != 1 || !strings.Contains(messages[0], "Japan VPS under 30 USD") {
-		t.Fatalf("expected exactly one push for the watch match, got %q", messages)
+	if len(messages) != 1 || !strings.Contains(messages[0], "Cheap hosting or VPS offers") || !strings.Contains(messages[0], "VPS Tokyo offer") || !strings.Contains(messages[0], "Mega sale on hosting plans") {
+		t.Fatalf("expected one batched push for both watch matches, got %q", messages)
 	}
 	deliveries, err := f.Store.RecentAIPushDeliveries(f.User.ID, 10)
-	if err != nil || len(deliveries) != 1 || deliveries[0].Status != "sent" {
+	if err != nil || len(deliveries) != 2 || deliveries[0].Status != "sent" || deliveries[1].Status != "sent" {
 		t.Fatalf("delivery must be recorded as sent: %+v (%v)", deliveries, err)
 	}
 
-	// A forced re-analysis must not push the same deal again.
+	// A forced re-analysis must not push the same match again.
 	userIntegrations, _ := f.Store.Integration(f.User.ID)
 	integration.ForceBackfillAISummaries(f.Store, f.User.ID, userIntegrations, "en_US")
 	if again := f.Gotify.All(); len(again) != 1 {
-		t.Fatalf("a deal must never be pushed twice, got %d messages", len(again))
+		t.Fatalf("a match must never be pushed twice, got %d messages", len(again))
 	}
 
 	health := integration.EvaluateAIHealth(f.Store, f.User.ID, time.Now())
@@ -162,7 +152,7 @@ func TestAIFeedbackTrainsTheModel(t *testing.T) {
 		t.Fatalf("a retried request must not be stored twice: %v %v", retry, err)
 	}
 	if _, err := integration.RecordAIFeedback(f.Store, f.User.ID, []model.AIFeedbackRequest{{RequestID: "bad", EntryID: f.ID("Normal two"), EventType: airanking.EventThumbDown, Reason: "not_worth"}}); err == nil {
-		t.Fatal("deal reasons are not valid for article thumb-downs")
+		t.Fatal("unknown reasons are not valid for thumb-downs")
 	}
 
 	events, err := f.Store.AIFeedbackEvents(f.User.ID, time.Now().Add(-time.Hour))

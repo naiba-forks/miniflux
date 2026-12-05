@@ -4,15 +4,10 @@
 package ui // import "miniflux.app/v2/internal/ui"
 
 import (
-	"fmt"
 	"log/slog"
-	"math"
-	"strconv"
 	"time"
 
-	"miniflux.app/v2/internal/airanking"
 	"miniflux.app/v2/internal/integration"
-	"miniflux.app/v2/internal/locale"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/storage"
 )
@@ -78,7 +73,7 @@ func (h *handler) buildAIListView(user *model.User, entries model.Entries, scope
 	return view, nil
 }
 
-// buildAIInsights assembles analyses, clusters, deals and 👎 state. It also
+// buildAIInsights assembles analyses, clusters, watch matches and 👎 state. It also
 // returns the unread cluster members hidden inside cards, which "mark page
 // as read" marks together with their representative.
 func (h *handler) buildAIInsights(user *model.User, entries model.Entries) (map[int64]*model.EntryAIInsight, []int64, error) {
@@ -98,7 +93,7 @@ func (h *handler) buildAIInsights(user *model.User, entries model.Entries) (map[
 	if err != nil {
 		return nil, nil, err
 	}
-	deals, err := h.store.AIDealRows(user.ID, ids)
+	watchMatches, err := h.store.EntryAIWatchMatches(user.ID, ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -114,32 +109,6 @@ func (h *handler) buildAIInsights(user *model.User, entries model.Entries) (map[
 		return nil, nil, err
 	}
 
-	var categories map[string]airanking.DealCategory
-	var watches map[int64]string
-	if len(deals) > 0 {
-		list, err := h.store.AIDealCategories(user.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		categories = make(map[string]airanking.DealCategory, len(list))
-		for _, category := range list {
-			categories[category.Key] = category
-		}
-		watchList, err := h.store.AIDealWatches(user.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		watches = make(map[int64]string, len(watchList))
-		for _, watch := range watchList {
-			watches[watch.ID] = watch.Description
-		}
-	}
-
-	settings, err := h.store.AISettings(user.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	printer := locale.NewPrinter(user.Language)
 	memberIDs := []int64{}
 	unreadMembers, err := h.unreadEntryIDs(user.ID, clusterMemberIDs(members))
 	if err != nil {
@@ -171,10 +140,7 @@ func (h *handler) buildAIInsights(user *model.User, entries model.Entries) (map[
 				memberIDs = append(memberIDs, member.EntryID)
 			}
 		}
-		if deal, isDeal := deals[entry.ID]; isDeal {
-			insight.IsDeal = true
-			insight.Deal = h.buildDealInsight(user, settings, printer, deal, categories, watches)
-		}
+		insight.WatchMatches = watchMatches[entry.ID]
 		insights[entry.ID] = insight
 	}
 	return insights, memberIDs, nil
@@ -203,130 +169,4 @@ func (h *handler) unreadEntryIDs(userID int64, ids []int64) (map[int64]bool, err
 		result[id] = true
 	}
 	return result, nil
-}
-
-func (h *handler) buildDealInsight(user *model.User, settings *model.AISettings, printer *locale.Printer, deal *storage.AIDealRow, categories map[string]airanking.DealCategory, watches map[int64]string) *model.AIDealInsight {
-	insight := &model.AIDealInsight{
-		CategoryKey:    deal.CategoryKey,
-		Unstructured:   deal.Price == nil,
-		BaseCurrency:   deal.ComparableCurrency,
-		FXDate:         deal.FXDate,
-		ExpiresAt:      deal.ExpiresAt,
-		DuplicateCount: deal.DuplicateCount,
-	}
-	if deal.Price != nil {
-		insight.Price = airanking.Money{Amount: *deal.Price, Currency: deal.Currency}
-	}
-	if deal.ExpiresAt != nil && deal.ExpiresAt.Before(time.Now()) {
-		insight.Expired = true
-	}
-	if deal.ComparablePrice != nil {
-		insight.ComparablePrice = *deal.ComparablePrice
-		insight.ComparableInBase = deal.ComparablePrice
-	}
-	for _, id := range deal.MatchedWatchIDs {
-		if description, ok := watches[id]; ok {
-			insight.MatchedWatches = append(insight.MatchedWatches, description)
-		}
-	}
-	category, ok := categories[deal.CategoryKey]
-	insight.CategoryName = deal.CategoryKey
-	if deal.CategoryKey == "" {
-		insight.CategoryName = printer.Print("ai.deal_category_unknown")
-	}
-	if ok {
-		insight.CategoryName = category.Name
-		for _, field := range category.Fields {
-			value, present := deal.Fields[field.Key]
-			// The compared price is already shown in the card header.
-			if !present || field.Key == category.Compare.PriceField {
-				continue
-			}
-			label := printer.Print("ai.deal_field." + field.Key)
-			if label == "ai.deal_field."+field.Key {
-				label = field.Label
-			}
-			insight.Fields = append(insight.Fields, model.AIDealField{Label: label, Value: formatDealFieldValue(printer, field, value)})
-		}
-	}
-	if deal.ComparablePrice != nil {
-		history, err := h.store.AIDealHistory(user.ID, deal.CategoryKey, deal.GroupKey, deal.ComparableCurrency, time.Now().Add(-90*24*time.Hour), deal.EntryID, deal.DealKey)
-		if err == nil {
-			insight.Valuation = airanking.ValueDeal(*deal.ComparablePrice, history)
-		}
-	}
-	return insight
-}
-
-// formatDealFieldValue renders a stored (JSON-decoded) deal field.
-func formatDealFieldValue(printer *locale.Printer, field airanking.DealField, value any) string {
-	switch typed := value.(type) {
-	case map[string]any:
-		amount, _ := typed["amount"].(float64)
-		currency, _ := typed["currency"].(string)
-		if amount == 0 {
-			amount, _ = typed["Amount"].(float64)
-			currency, _ = typed["Currency"].(string)
-		}
-		return formatMoney(amount, currency)
-	case float64:
-		text := strconv.FormatFloat(typed, 'f', -1, 64)
-		if field.Key == "traffic" && typed < 0 {
-			return "∞"
-		}
-		if field.Unit != "" {
-			text += " " + field.Unit
-		}
-		return text
-	case bool:
-		if typed {
-			return "✓"
-		}
-		return "✗"
-	case string:
-		if parsed, err := time.Parse(time.RFC3339, typed); err == nil && field.Type == airanking.DealFieldDatetime {
-			return parsed.Format("2006-01-02")
-		}
-		if field.Type == airanking.DealFieldEnum {
-			if label := printer.Print("ai.deal_value." + typed); label != "ai.deal_value."+typed {
-				return label
-			}
-		}
-		return typed
-	}
-	return fmt.Sprint(value)
-}
-
-func formatMoney(amount float64, currency string) string {
-	if math.Abs(amount-math.Round(amount)) < 0.005 {
-		return fmt.Sprintf("%.0f %s", amount, currency)
-	}
-	return fmt.Sprintf("%.2f %s", amount, currency)
-}
-
-// aiOverview is the summary line on top of the AI page.
-type aiOverview struct {
-	Unread       int
-	Visible      int
-	DealsMatched int
-	Folded       int
-	Pending      int
-	Failed       int
-	Minutes      int
-}
-
-// Reading time estimate of one summary.
-const aiSecondsPerSummary = 12
-
-func (h *handler) buildAIOverview(userID int64, visible, folded, pending, failed int) (*aiOverview, error) {
-	unread, err := h.store.NewEntryQueryBuilder(userID).WithStatuses(model.EntryStatusUnread).WithGloballyVisible().CountEntries()
-	if err != nil {
-		return nil, err
-	}
-	matched, err := h.store.NewEntryQueryBuilder(userID).WithStatuses(model.EntryStatusUnread).WithGloballyVisible().WithAIDeals(true).WithAIMainList(true).CountEntries()
-	if err != nil {
-		return nil, err
-	}
-	minutes := int(math.Ceil(float64(visible*aiSecondsPerSummary) / 60))
-	return &aiOverview{Unread: unread, Visible: visible, DealsMatched: matched, Folded: folded, Pending: pending, Failed: failed, Minutes: minutes}, nil
 }

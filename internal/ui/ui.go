@@ -57,23 +57,18 @@ func Serve(store *storage.Storage, pool *worker.Pool) http.Handler {
 
 	// AI Digest page.
 	mux.HandleFunc("GET /ai-digest", handler.showAIDigestPage)
-	mux.HandleFunc("GET /ai-deals", handler.showAIDealsPage)
 	mux.HandleFunc("POST /ai-feedback", handler.recordAIFeedback)
+	mux.HandleFunc("GET /ai-watches/{watchID}/entries", handler.showAIWatchEntriesPage)
 
-	// AI personalization settings.
+	// AI settings (provider, embeddings, ranking, watches, push, report).
 	mux.HandleFunc("GET /ai-settings", handler.showAISettingsPage)
 	mux.HandleFunc("POST /ai-settings", handler.updateAISettings)
 	mux.HandleFunc("POST /ai-settings/embedding-test", handler.testAIEmbedding)
-	mux.HandleFunc("POST /ai-settings/profile", handler.updateAIProfile)
 	mux.HandleFunc("POST /ai-settings/profile/regenerate", handler.regenerateAIProfile)
 	mux.HandleFunc("POST /ai-settings/retrain", handler.retrainAIModel)
-	mux.HandleFunc("POST /ai-settings/category/draft", handler.draftAIDealCategory)
-	mux.HandleFunc("POST /ai-settings/category/save", handler.saveAIDealCategory)
-	mux.HandleFunc("POST /ai-settings/category/{categoryKey}/toggle", handler.toggleAIDealCategory)
-	mux.HandleFunc("POST /ai-settings/watch/parse", handler.parseAIDealWatch)
-	mux.HandleFunc("POST /ai-settings/watch/save", handler.saveAIDealWatch)
-	mux.HandleFunc("POST /ai-settings/watch/{watchID}/toggle", handler.toggleAIDealWatch)
-	mux.HandleFunc("POST /ai-settings/watch/{watchID}/delete", handler.deleteAIDealWatch)
+	mux.HandleFunc("POST /ai-settings/watches", handler.createAIWatch)
+	mux.HandleFunc("POST /ai-settings/watches/{watchID}/update", handler.updateAIWatch)
+	mux.HandleFunc("POST /ai-settings/watches/{watchID}/delete", handler.deleteAIWatch)
 	mux.HandleFunc("POST /ai-push-test", handler.testAIPush)
 
 	// Search pages.

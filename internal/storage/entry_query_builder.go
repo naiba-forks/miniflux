@@ -276,19 +276,18 @@ const aiHiddenClusterMember = `EXISTS (SELECT 1 FROM entry_ai_analysis ca
 	JOIN entries cr ON cr.id = cc.representative_entry_id
 	WHERE ca.entry_id = e.id AND cc.representative_entry_id <> e.id AND cr.status = 'unread')`
 
-// aiUnmatchedDeal matches deals that no watch matched; they live on the
-// deals page instead of the main list.
-const aiUnmatchedDeal = `EXISTS (SELECT 1 FROM ai_deal_observations d WHERE d.entry_id = e.id AND cardinality(d.matched_watch_ids) = 0)`
+// aiWatchMatched matches entries that satisfy at least one enabled watch.
+const aiWatchMatched = `EXISTS (SELECT 1 FROM entry_ai_watch_matches wm JOIN ai_watches w ON w.id = wm.watch_id
+	WHERE wm.entry_id = e.id AND w.enabled)`
 
-// WithAIMainList keeps entries of the personalized main list: not folded,
-// not a deal without matching watch and not a duplicate shown in its
-// cluster card. With requireAnalysis, unprocessed entries are excluded
-// (the AI page lists them in separate sections); category and feed pages
-// keep them so nothing disappears while processing is pending or broken.
+// WithAIMainList keeps entries of the personalized main list: not folded
+// and not a duplicate shown in its cluster card. With requireAnalysis,
+// unprocessed entries are excluded (the AI page lists them in separate
+// sections); category and feed pages keep them so nothing disappears while
+// processing is pending or broken.
 func (e *EntryQueryBuilder) WithAIMainList(requireAnalysis bool) *EntryQueryBuilder {
 	e.conditions = append(e.conditions,
 		"NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id AND a.folded)",
-		"NOT "+aiUnmatchedDeal,
 		"NOT "+aiHiddenClusterMember,
 	)
 	if requireAnalysis {
@@ -297,8 +296,8 @@ func (e *EntryQueryBuilder) WithAIMainList(requireAnalysis bool) *EntryQueryBuil
 	return e
 }
 
-// WithAIFoldedList keeps folded entries (excluding duplicates shown in a
-// cluster card and deals, which are never folded by the article model).
+// WithAIFoldedList keeps folded entries, excluding duplicates shown in a
+// cluster card.
 func (e *EntryQueryBuilder) WithAIFoldedList() *EntryQueryBuilder {
 	e.conditions = append(e.conditions,
 		"EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id = e.id AND a.folded)",
@@ -307,21 +306,15 @@ func (e *EntryQueryBuilder) WithAIFoldedList() *EntryQueryBuilder {
 	return e
 }
 
-// WithAIDeals keeps deal entries; active selects not expired (or expired).
-func (e *EntryQueryBuilder) WithAIDeals(active bool) *EntryQueryBuilder {
-	expiry := "(d.expires_at IS NULL OR d.expires_at >= now())"
-	if !active {
-		expiry = "d.expires_at < now()"
-	}
-	e.conditions = append(e.conditions, "EXISTS (SELECT 1 FROM ai_deal_observations d WHERE d.entry_id = e.id AND "+expiry+")")
+// WithAIPinnedWatchesFirst sorts entries that match a watch first.
+func (e *EntryQueryBuilder) WithAIPinnedWatchesFirst() *EntryQueryBuilder {
+	e.sortExpressions = append(e.sortExpressions, entrySortExpression{expression: aiWatchMatched + " DESC"})
 	return e
 }
 
-// WithAIPinnedDealsFirst sorts deals that matched a watch first.
-func (e *EntryQueryBuilder) WithAIPinnedDealsFirst() *EntryQueryBuilder {
-	e.sortExpressions = append(e.sortExpressions, entrySortExpression{
-		expression: "COALESCE((SELECT cardinality(d.matched_watch_ids) > 0 FROM ai_deal_observations d WHERE d.entry_id = e.id), false) DESC",
-	})
+// WithAIWatchID keeps entries that matched the given watch.
+func (e *EntryQueryBuilder) WithAIWatchID(watchID int64) *EntryQueryBuilder {
+	e.conditions = append(e.conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM entry_ai_watch_matches wm WHERE wm.entry_id = e.id AND wm.watch_id = %d)", watchID))
 	return e
 }
 

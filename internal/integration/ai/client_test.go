@@ -13,7 +13,17 @@ import (
 	"miniflux.app/v2/internal/airanking"
 )
 
-const validAnalysisJSON = `{"reason":"Concrete release notes","summary":"Release 2.0 adds X","key_points":["a"],"content_type":"news","topics":["Go"],"clickbait":0,"info_density":3,"promotional":1,"originality":2,"writing_quality":2,"reject_likelihood":15,"deal":null}`
+const validAnalysisJSON = `{"reason":"Concrete release notes","summary":"Release 2.0 adds X","key_points":["a"],"content_type":"news","topics":["Go"],"clickbait":0,"info_density":3,"promotional":1,"originality":2,"writing_quality":2,"reject_likelihood":15,"watch_matches":[]}`
+
+// trailingCommaAnalysisJSON adds a trailing comma and non-breaking space
+// indentation, both common model formatting mistakes.
+func trailingCommaAnalysisJSON() string {
+	content := strings.Replace(validAnalysisJSON, `"watch_matches":[]}`, "\"watch_matches\":[],\n}", 1)
+	if content == validAnalysisJSON {
+		panic("test fixture: trailing comma not inserted")
+	}
+	return strings.Replace(content, "{", "{\n\u00a0", 1)
+}
 
 func TestParseAnalysisToleratesCommonModelFormatting(t *testing.T) {
 	tests := map[string]string{
@@ -21,7 +31,7 @@ func TestParseAnalysisToleratesCommonModelFormatting(t *testing.T) {
 		"JSON Markdown fence":             "```json\n" + validAnalysisJSON + "\n```",
 		"fence after thinking":            "<think>internal reasoning</think>\n```\n" + validAnalysisJSON + "\n```",
 		"preamble with unrelated braces":  "Here is {not JSON}. Example: {}. Final answer: " + validAnalysisJSON,
-		"Unicode whitespace and trailing": strings.Replace(strings.Replace(validAnalysisJSON, `"deal":null}`, "\"deal\":null,\n}", 1), "{", "{\n ", 1),
+		"Unicode whitespace and trailing": trailingCommaAnalysisJSON(),
 	}
 	for name, content := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -61,33 +71,43 @@ func TestParseAnalysisRejectsMissingRequiredKeys(t *testing.T) {
 	}
 }
 
-func TestParseAnalysisAcceptsStringNumbersAndDeal(t *testing.T) {
+func TestParseAnalysisAcceptsStringNumbersAndWatchMatches(t *testing.T) {
 	content := strings.Replace(validAnalysisJSON, `"clickbait":0`, `"clickbait":"2"`, 1)
-	content = strings.Replace(content, `"content_type":"news"`, `"content_type":"deal"`, 1)
-	content = strings.Replace(content, `"deal":null`, `"deal":{"category":"VPS","fields":{"memory":2,"price":{"amount":10,"currency":"USD"},"billing_cycle":"year"},"expires_at":"2026-12-31"}`, 1)
+	content = strings.Replace(content, `"watch_matches":[]`, `"watch_matches":[{"id":3,"reason":"Tokyo, 2 GB, 25 USD per year"}]`, 1)
 	analysis, err := parseAnalysis(content)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if analysis.Clickbait != 2 || analysis.Deal == nil || analysis.Deal.Category != "vps" || analysis.Deal.ExpiresAt != "2026-12-31" {
-		t.Fatalf("unexpected analysis %+v deal=%+v", analysis, analysis.Deal)
+	if analysis.Clickbait != 2 || len(analysis.WatchMatches) != 1 || analysis.WatchMatches[0].WatchID != 3 {
+		t.Fatalf("unexpected analysis %+v", analysis)
+	}
+	// watch_matches is optional: an analysis without it is still valid.
+	if analysis, err := parseAnalysis(validAnalysisJSON); err != nil || len(analysis.WatchMatches) != 0 {
+		t.Fatalf("missing watch_matches must mean no match: %+v %v", analysis, err)
 	}
 }
 
-func TestAnalysisPromptIncludesProfileExamplesAndCategories(t *testing.T) {
+func TestAnalysisPromptIncludesProfileExamplesAndWatches(t *testing.T) {
 	prompt := buildAnalysisPrompt(AnalysisInput{
 		Language:        "zh_CN",
 		InterestProfile: "不想看手机促销",
 		Examples:        []AnalysisExample{{Title: "Phone sale", Rejected: true, Reason: "promotional"}, {Title: "Go release", Rejected: false}, {Title: "Which rod to buy?", Rejected: true, Reason: "unanswered_question"}},
-		DealCategories:  airanking.BuiltinDealCategories(),
+		Watches:         []AnalysisWatch{{ID: 7, Condition: "Go 发布新版本"}},
 	})
-	for _, expected := range []string{"Simplified Chinese", "不想看手机促销", "REJECTED (advertorial): Phone sale", "REJECTED (a question without good answers): Which rod to buy?", "ACCEPTED: Go release", "renewal_price", "billing_cycle", `"question" = a forum post asking`, "do not treat the missing body as low information"} {
+	for _, expected := range []string{
+		"Simplified Chinese", "不想看手机促销", "REJECTED (advertorial): Phone sale",
+		"REJECTED (a question without good answers): Which rod to buy?", "ACCEPTED: Go release",
+		"7: Go 发布新版本", "satisfies all its conditions", "do not decrease info_density or originality because the body is missing",
+	} {
 		if !strings.Contains(prompt, expected) {
 			t.Errorf("prompt is missing %q", expected)
 		}
 	}
-	if strings.Contains(buildAnalysisPrompt(AnalysisInput{}), "Deal categories") {
-		t.Error("prompt without categories must not list deal categories")
+	empty := buildAnalysisPrompt(AnalysisInput{})
+	for _, unexpected := range []string{"Watches:", "User profile:", "Past judgments", "deal"} {
+		if strings.Contains(empty, unexpected) {
+			t.Errorf("prompt without inputs must not contain %q", unexpected)
+		}
 	}
 }
 

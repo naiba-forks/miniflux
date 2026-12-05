@@ -7,102 +7,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"miniflux.app/v2/internal/config"
 	"miniflux.app/v2/internal/model"
 )
-
-const fakeRatesJSON = `{"amount":1.0,"base":"EUR","date":"2026-12-04","rates":{"USD":1.05,"CNY":7.6}}`
-
-// The rates request must go through the configured proxy.
-func TestFetchAIFXRatesUsesConfiguredProxy(t *testing.T) {
-	var proxied atomic.Int32
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A forward proxy receives the absolute target URL.
-		if r.URL.Host != "rates.example" {
-			t.Errorf("proxy received unexpected target %q", r.URL.String())
-		}
-		proxied.Add(1)
-		w.Write([]byte(fakeRatesJSON))
-	}))
-	defer proxy.Close()
-
-	restore := replaceAIFXEndpoints(t, "http://rates.example/v1/latest", proxy.URL)
-	defer restore()
-
-	rates, err := FetchAIFXRates()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if proxied.Load() != 1 {
-		t.Fatal("the request did not go through the proxy")
-	}
-	if rates.PerEUR["USD"] != 1.05 || rates.Date.Format("2006-01-02") != "2026-12-04" {
-		t.Fatalf("unexpected rates %+v", rates)
-	}
-}
-
-// A failing proxy must fail the request instead of connecting directly,
-// even when the rates service is reachable directly.
-func TestFetchAIFXRatesDoesNotBypassFailingProxy(t *testing.T) {
-	var direct atomic.Int32
-	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		direct.Add(1)
-		w.Write([]byte(fakeRatesJSON))
-	}))
-	defer service.Close()
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closedProxy := "http://" + listener.Addr().String()
-	listener.Close()
-
-	restore := replaceAIFXEndpoints(t, service.URL+"/v1/latest", closedProxy)
-	defer restore()
-
-	if _, err := FetchAIFXRates(); err == nil {
-		t.Fatal("expected an error with an unreachable proxy")
-	}
-	if direct.Load() != 0 {
-		t.Fatal("the request bypassed the proxy")
-	}
-}
-
-func TestFetchAIFXRatesRejectsUnexpectedBase(t *testing.T) {
-	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"base":"USD","date":"2026-12-04","rates":{"EUR":0.9}}`))
-	}))
-	defer service.Close()
-	restore := replaceAIFXEndpoints(t, service.URL, "")
-	defer restore()
-	if _, err := FetchAIFXRates(); err == nil {
-		t.Fatal("rates must be EUR based")
-	}
-}
-
-func replaceAIFXEndpoints(t *testing.T, ratesURL, proxyURL string) func() {
-	t.Helper()
-	previousURL, previousProxy := aiFXRatesURL, aiFXProxyURL
-	aiFXRatesURL = ratesURL
-	aiFXProxyURL = func() *url.URL {
-		if proxyURL == "" {
-			return nil
-		}
-		parsed, _ := url.Parse(proxyURL)
-		return parsed
-	}
-	return func() { aiFXRatesURL, aiFXProxyURL = previousURL, previousProxy }
-}
 
 func TestInQuietHours(t *testing.T) {
 	at := func(hour int) time.Time { return time.Date(2026, 1, 1, hour, 30, 0, 0, time.UTC) }

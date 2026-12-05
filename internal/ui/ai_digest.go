@@ -29,7 +29,7 @@ func (h *handler) showAIDigestPage(w http.ResponseWriter, r *http.Request) {
 			WithStatuses(model.EntryStatusUnread).
 			WithGloballyVisible().
 			WithAIMainList(true).
-			WithAIPinnedDealsFirst().
+			WithAIPinnedWatchesFirst().
 			WithAIRankSorting().
 			WithSorting("id", "DESC").
 			WithoutContent().
@@ -76,17 +76,11 @@ func (h *handler) showAIDigestPage(w http.ResponseWriter, r *http.Request) {
 		response.HTMLServerError(w, r, err)
 		return
 	}
-	overview, err := h.buildAIOverview(user.ID, total, aiView.FoldedTotal, pendingTotal, failedTotal)
-	if err != nil {
-		response.HTMLServerError(w, r, err)
-		return
-	}
 
 	view := view.New(h.tpl, r)
 	view.Set("entries", entries)
 	view.Set("total", total)
 	view.Set("ai", aiView)
-	view.Set("overview", overview)
 	view.Set("pendingEntries", pending)
 	view.Set("pendingTotal", pendingTotal)
 	view.Set("failedEntries", failed)
@@ -105,50 +99,53 @@ func (h *handler) showAIDigestPage(w http.ResponseWriter, r *http.Request) {
 	view.HTML(w, r, "ai_digest")
 }
 
-// showAIDealsPage lists deals: watch matches first, then active offers;
-// expired offers are folded.
-func (h *handler) showAIDealsPage(w http.ResponseWriter, r *http.Request) {
+// showAIWatchEntriesPage lists every entry (read or unread) that matched a
+// watch, newest first, so matches can be found again after reading.
+func (h *handler) showAIWatchEntriesPage(w http.ResponseWriter, r *http.Request) {
 	user, err := h.store.UserByID(request.UserID(r))
 	if err != nil {
 		response.HTMLServerError(w, r, err)
 		return
 	}
+	watchID := request.RouteInt64Param(r, "watchID")
+	watches, err := h.store.AIWatches(user.ID)
+	if err != nil {
+		response.HTMLServerError(w, r, err)
+		return
+	}
+	var watch *model.AIWatch
+	for i := range watches {
+		if watches[i].ID == watchID {
+			watch = &watches[i]
+		}
+	}
+	if watch == nil {
+		response.HTMLNotFound(w, r)
+		return
+	}
+
 	offset := request.QueryIntParam(r, "offset", 0)
 	entries, total, err := h.store.NewEntryQueryBuilder(user.ID).
-		WithStatuses(model.EntryStatusUnread).WithGloballyVisible().WithAIDeals(true).
-		WithAIPinnedDealsFirst().WithSorting("published_at", "DESC").WithoutContent().
+		WithAIWatchID(watch.ID).WithStatuses(model.EntryStatusUnread, model.EntryStatusRead).
+		WithSorting("published_at", "DESC").WithSorting("id", "DESC").WithoutContent().
 		WithOffset(offset).WithLimit(user.EntriesPerPage).GetEntriesWithCount()
 	if err != nil {
 		response.HTMLServerError(w, r, err)
 		return
 	}
-	expired, expiredTotal, err := h.store.NewEntryQueryBuilder(user.ID).
-		WithStatuses(model.EntryStatusUnread).WithGloballyVisible().WithAIDeals(false).
-		WithSorting("published_at", "DESC").WithoutContent().WithLimit(aiFoldedSectionLimit).GetEntriesWithCount()
-	if err != nil {
-		response.HTMLServerError(w, r, err)
-		return
-	}
-	insights, _, err := h.buildAIInsights(user, append(append(model.Entries{}, entries...), expired...))
-	if err != nil {
-		response.HTMLServerError(w, r, err)
-		return
-	}
-	watches, err := h.store.AIDealWatches(user.ID)
+	insights, _, err := h.buildAIInsights(user, entries)
 	if err != nil {
 		response.HTMLServerError(w, r, err)
 		return
 	}
 
 	view := view.New(h.tpl, r)
+	view.Set("watch", watch)
 	view.Set("entries", entries)
 	view.Set("total", total)
-	view.Set("expiredEntries", expired)
-	view.Set("expiredTotal", expiredTotal)
-	view.Set("insights", insights)
-	view.Set("watches", watches)
-	view.Set("pagination", getPagination(h.routePath("/ai-deals"), total, offset, user.EntriesPerPage))
-	view.Set("menu", "ai-digest")
+	view.Set("ai", &aiListView{Active: true, Insights: insights})
+	view.Set("pagination", getPagination(h.routePath("/ai-watches/%d/entries", watch.ID), total, offset, user.EntriesPerPage))
+	view.Set("menu", "settings")
 	view.Set("user", user)
 	navMetadata, _ := h.store.GetNavMetadata(user.ID)
 	view.Set("countUnread", navMetadata.CountUnread)
@@ -156,7 +153,7 @@ func (h *handler) showAIDealsPage(w http.ResponseWriter, r *http.Request) {
 	view.Set("showAIDigest", navMetadata.ShowAIDigest)
 	view.Set("countAIDigest", navMetadata.CountAIDigest)
 	view.Set("hasSaveEntry", navMetadata.HasSaveEntry)
-	view.HTML(w, r, "ai_deals")
+	view.HTML(w, r, "ai_watch_entries")
 }
 
 func entryIDs(entries model.Entries) []int64 {

@@ -79,6 +79,17 @@ func (c *webClient) get(path string) string {
 	return string(body)
 }
 
+func (c *webClient) getStatus(path string) (int, string) {
+	c.t.Helper()
+	response, err := c.client.Get(c.base + path)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(body)
+}
+
 func (c *webClient) postJSON(path string, payload any) (int, string) {
 	c.t.Helper()
 	encoded, _ := json.Marshal(payload)
@@ -118,9 +129,9 @@ func TestAIPagesRenderPersonalizedLists(t *testing.T) {
 		`data-ai-folded-section`,
 		fmt.Sprintf(`data-ai-folded-id="%d"`, fixture.ID("Junk buy now")),
 		fmt.Sprintf(`data-ai-failed-id="%d"`, fixture.ID("Broken article")),
-		`class="ai-deal-card`,
-		"Japan VPS under 30 USD",
-		`class="ai-overview"`,
+		`class="item-ai-watches"`,
+		"Cheap hosting or VPS offers",
+		`title="A Japan VPS under 30 USD"`,
 		`data-ai-cluster-split=`,
 	} {
 		if !strings.Contains(digest, expected) {
@@ -152,13 +163,26 @@ func TestAIPagesRenderPersonalizedLists(t *testing.T) {
 	// Shared templates without AI data still render.
 	client.get(fmt.Sprintf("/feed/%d/entries/all", fixture.FeedID))
 
-	deals := client.get("/ai-deals")
-	if !strings.Contains(deals, fmt.Sprintf(`data-id="%d"`, fixture.ID("VPS Tokyo offer"))) || !strings.Contains(deals, `data-ai-event="deal_feedback"`) || !strings.Contains(deals, `data-ai-reason="not_worth"`) {
-		t.Error("deals page must list deals with deal feedback")
+	if strings.Contains(digest, "deal") || strings.Contains(digest, "Deal") {
+		t.Error("the AI page must not contain the removed deals feature")
+	}
+
+	watchPage := client.get(fmt.Sprintf("/ai-watches/%d/entries", fixture.WatchID))
+	for _, id := range []int64{fixture.ID("VPS Tokyo offer"), fixture.ID("Mega sale on hosting plans")} {
+		if !strings.Contains(watchPage, fmt.Sprintf(`data-id="%d"`, id)) {
+			t.Errorf("watch page must list matched entry %d", id)
+		}
+	}
+	if strings.Contains(watchPage, fmt.Sprintf(`data-id="%d"`, fixture.ID("Normal one"))) {
+		t.Error("watch page must list only matched entries")
+	}
+	other := servertest.NewAIFixture(t)
+	if status, _ := client.getStatus(fmt.Sprintf("/ai-watches/%d/entries", other.WatchID)); status != http.StatusNotFound {
+		t.Errorf("another user's watch must not be visible, got %d", status)
 	}
 
 	settings := client.get("/ai-settings")
-	for _, expected := range []string{`name="embedding_url"`, `name="push_channel_gotify" value="1" checked`, "Japan VPS under 30 USD", `id="ai-retrain"`} {
+	for _, expected := range []string{`name="ai_provider_url"`, `name="embedding_url"`, `name="push_channel_gotify" value="1" checked`, "Cheap hosting or VPS offers", fmt.Sprintf(`/ai-watches/%d/entries`, fixture.WatchID), `id="ai-retrain"`} {
 		if !strings.Contains(settings, expected) {
 			t.Errorf("settings page is missing %q", expected)
 		}
@@ -233,7 +257,7 @@ func TestAIFeedbackEndpointValidatesEvents(t *testing.T) {
 	}
 
 	digest := client.get("/ai-digest")
-	if !strings.Contains(digest, `ai-thumb-down ai-thumb-down-active`) {
+	if !strings.Contains(digest, fmt.Sprintf(`data-ai-thumb-down="%d"`+"\n"+`                data-ai-event="thumb_down"`+"\n"+`                aria-pressed="true"`, fixture.ID("Normal two"))) {
 		t.Error("the recorded thumb-down must be shown as active")
 	}
 }
@@ -247,7 +271,8 @@ func TestAISettingsSaveAndPushTest(t *testing.T) {
 		"fold_threshold": {"0.7"}, "weak_negative_weight": {"0.2"}, "decay_half_life_days": {"30"},
 		"daily_exploration_limit": {"3"}, "dedup_threshold": {"0.9"}, "dedup_window_hours": {"24"},
 		"auto_read_folded_days": {"0"}, "push_daily_limit": {"5"}, "push_quiet_start": {"23"}, "push_quiet_end": {"7"},
-		"base_currency": {"cny"}, "push_channel_gotify": {"1"},
+		"push_channel_gotify": {"1"}, "interest_profile": {"Go and databases"},
+		"ai_enabled": {"1"}, "ai_provider_url": {"http://llm.example/v1"}, "ai_model": {"other-model"}, "ai_api_key": {""},
 	}
 	if status, _ := client.postForm("/ai-settings", values); status >= 400 {
 		t.Fatalf("saving settings failed: %d", status)
@@ -256,8 +281,13 @@ func TestAISettingsSaveAndPushTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.FoldThreshold < 0.69 || settings.FoldThreshold > 0.71 || settings.BaseCurrency != "CNY" || settings.PushQuietStart != 23 || settings.DecayHalfLifeDays != 30 {
+	if settings.FoldThreshold < 0.69 || settings.FoldThreshold > 0.71 || settings.InterestProfile != "Go and databases" || !settings.InterestProfileEdited || settings.PushQuietStart != 23 || settings.DecayHalfLifeDays != 30 {
 		t.Fatalf("settings not saved: %+v", settings)
+	}
+
+	provider, _ := fixture.Store.Integration(fixture.User.ID)
+	if provider.AIProviderURL != "http://llm.example/v1" || provider.AIModel != "other-model" || provider.AIAPIKey != "test-key" {
+		t.Fatalf("the provider must be saved and an empty key field must keep the stored key: %q %q %q", provider.AIProviderURL, provider.AIModel, provider.AIAPIKey)
 	}
 
 	values.Set("fold_threshold", "5")
@@ -291,14 +321,39 @@ func TestAISettingsSaveAndPushTest(t *testing.T) {
 	}
 	messages := fixture.Gotify.All()
 	if len(messages) != 2 || !strings.Contains(messages[1], "test") {
-		t.Fatalf("expected the test notification after the deal push, got %q", messages)
+		t.Fatalf("expected the test notification after the watch push, got %q", messages)
 	}
 	stored, _ := fixture.Store.Integration(fixture.User.ID)
 	if stored.GotifyToken == "unsaved-token" {
 		t.Fatal("testing must not save the form")
 	}
 	deliveries, _ := fixture.Store.RecentAIPushDeliveries(fixture.User.ID, 10)
-	if len(deliveries) != 1 {
+	// Two entries matched the watch during the fixture backfill.
+	if len(deliveries) != 2 {
 		t.Fatalf("test notifications must not be recorded as deliveries, got %d", len(deliveries))
+	}
+}
+
+// The AI provider moved to the AI settings page. Saving the Integrations
+// page must not clear it, because that form no longer has its fields.
+func TestIntegrationsSaveKeepsAIProvider(t *testing.T) {
+	fixture := servertest.NewAIFixture(t)
+	client := login(t, fixture)
+	before, err := fixture.Store.Integration(fixture.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := client.postForm("/integration", url.Values{"gotify_enabled": {"1"}, "gotify_url": {before.GotifyURL}, "gotify_token": {"token"}}); status >= 400 {
+		t.Fatalf("saving integrations failed: %d %s", status, body)
+	}
+	after, err := fixture.Store.Integration(fixture.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.AIEnabled || after.AIProviderURL != before.AIProviderURL || after.AIAPIKey != before.AIAPIKey || after.AIModel != before.AIModel {
+		t.Fatalf("integrations save changed the AI provider: before %q %q, after enabled=%v %q %q", before.AIProviderURL, before.AIModel, after.AIEnabled, after.AIProviderURL, after.AIModel)
+	}
+	if !after.GotifyEnabled {
+		t.Fatal("the integration form itself must still be saved")
 	}
 }

@@ -9,7 +9,7 @@ import (
 
 // FeatureSchemaVersion changes whenever FeatureNames or their encoding
 // changes. Stored models with another schema are remapped by name.
-const FeatureSchemaVersion = 2
+const FeatureSchemaVersion = 3
 
 // FeatureNames is the ordered list of model inputs. Raw embeddings are not
 // fed to the model: a few hundred labels cannot fit hundreds of weights.
@@ -25,7 +25,6 @@ var FeatureNames = []string{
 	"type_tutorial",
 	"type_review",
 	"type_opinion",
-	"type_deal",
 	"type_promotion",
 	"neighbor_reject",
 	"neighbor_support",
@@ -38,7 +37,6 @@ var FeatureNames = []string{
 	"cluster_size",
 	"length_short",
 	"length_long",
-	// Added in schema 2; stored models without it get the prior.
 	"type_question",
 }
 
@@ -75,43 +73,58 @@ type FeatureInput struct {
 	ContentLength    int
 }
 
+// featureIndex maps feature names to their position in FeatureNames.
+// Features are set by name so adding or removing one cannot shift others.
+var featureIndex = func() map[string]int {
+	index := make(map[string]int, len(FeatureNames))
+	for i, name := range FeatureNames {
+		index[name] = i
+	}
+	return index
+}()
+
+// contentTypeFeatures maps content types to their indicator feature.
+// "other" is the baseline and has no feature.
+var contentTypeFeatures = map[string]string{
+	ContentTypeNews: "type_news", ContentTypeTutorial: "type_tutorial", ContentTypeReview: "type_review",
+	ContentTypeOpinion: "type_opinion", ContentTypePromotion: "type_promotion", ContentTypeQuestion: "type_question",
+}
+
 // BuildFeatures encodes the input in FeatureNames order. Every value is kept
 // roughly within [-1, 1] so prior variances are comparable across features.
 func BuildFeatures(input FeatureInput) []float64 {
 	a := input.Analysis
 	global := clampProbability(input.GlobalRejectRate)
 	x := make([]float64, len(FeatureNames))
-	x[0] = 1
-	x[1] = centeredOrdinal(a.Clickbait)
-	x[2] = centeredOrdinal(a.InfoDensity)
-	x[3] = centeredOrdinal(a.Promotional)
-	x[4] = centeredOrdinal(a.Originality)
-	x[5] = centeredOrdinal(a.WritingQuality)
-	x[6] = (float64(a.RejectLikelihood)/100 - 0.5) * 2
-	switch a.ContentType {
-	case ContentTypeNews:
-		x[7] = 1
-	case ContentTypeTutorial:
-		x[8] = 1
-	case ContentTypeReview:
-		x[9] = 1
-	case ContentTypeOpinion:
-		x[10] = 1
-	case ContentTypeDeal:
-		x[11] = 1
-	case ContentTypePromotion:
-		x[12] = 1
+	set := func(name string, value float64) {
+		index, ok := featureIndex[name]
+		if !ok {
+			// A misspelled name would otherwise overwrite the bias.
+			panic("airanking: unknown feature " + name)
+		}
+		x[index] = value
+	}
+
+	set("bias", 1)
+	set("clickbait", centeredOrdinal(a.Clickbait))
+	set("info_density", centeredOrdinal(a.InfoDensity))
+	set("promotional", centeredOrdinal(a.Promotional))
+	set("originality", centeredOrdinal(a.Originality))
+	set("writing_quality", centeredOrdinal(a.WritingQuality))
+	set("llm_reject", (float64(a.RejectLikelihood)/100-0.5)*2)
+	if name, ok := contentTypeFeatures[a.ContentType]; ok {
+		set(name, 1)
 	}
 
 	neighborRate := (input.Neighbors.WeightedRejects + neighborPriorStrength*global) / (input.Neighbors.WeightedTotal + neighborPriorStrength)
-	x[13] = logitDifference(neighborRate, global)
-	x[14] = math.Min(input.Neighbors.WeightedTotal, 5) / 5
+	set("neighbor_reject", logitDifference(neighborRate, global))
+	set("neighbor_support", math.Min(input.Neighbors.WeightedTotal, 5)/5)
 	if input.Neighbors.MaxRejectSimilarity > 0.5 {
-		x[15] = math.Min((input.Neighbors.MaxRejectSimilarity-0.5)/0.5, 1)
+		set("max_reject_similarity", math.Min((input.Neighbors.MaxRejectSimilarity-0.5)/0.5, 1))
 	}
 
-	x[16] = logitDifference(betaMean(input.Feed, global), global)
-	x[17] = evidence(input.Feed.Total)
+	set("feed_reject", logitDifference(betaMean(input.Feed, global), global))
+	set("feed_evidence", evidence(input.Feed.Total))
 
 	// Use the topic with the strongest evidence of rejection among the
 	// article's topics; an article is unwanted if any of its topics is.
@@ -123,23 +136,20 @@ func BuildFeatures(input FeatureInput) []float64 {
 		}
 		topicEvidence = math.Max(topicEvidence, evidence(topic.Total))
 	}
-	x[18] = topicReject
-	x[19] = topicEvidence
+	set("topic_reject", topicReject)
+	set("topic_evidence", topicEvidence)
 
 	if input.ClusterSize > 1 && !input.IsRepresentative {
-		x[20] = 1
+		set("duplicate_member", 1)
 	}
 	if input.ClusterSize > 1 {
-		x[21] = math.Min(math.Log2(float64(input.ClusterSize))/4, 1)
+		set("cluster_size", math.Min(math.Log2(float64(input.ClusterSize))/4, 1))
 	}
 	if input.ContentLength < 300 {
-		x[22] = 1
+		set("length_short", 1)
 	}
 	if input.ContentLength > 3000 {
-		x[23] = 1
-	}
-	if a.ContentType == ContentTypeQuestion {
-		x[24] = 1
+		set("length_long", 1)
 	}
 	return x
 }

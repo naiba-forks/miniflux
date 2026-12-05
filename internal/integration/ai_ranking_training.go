@@ -156,7 +156,7 @@ func rescoreUnfrozenEntries(store *storage.Storage, userID int64, settings *mode
 	if err != nil {
 		return err
 	}
-	deals, err := store.AIDealRows(userID, ids)
+	watchMatches, err := store.EntryAIWatchMatches(userID, ids)
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,8 @@ func rescoreUnfrozenEntries(store *storage.Storage, userID int64, settings *mode
 		if !ok {
 			continue
 		}
-		if _, isDeal := deals[id]; isDeal {
+		// Entries matching a watch are never folded, whatever the model says.
+		if len(watchMatches[id]) > 0 {
 			continue
 		}
 		input, _ := stats.FeatureInputFor(entryFactsFromRow(row))

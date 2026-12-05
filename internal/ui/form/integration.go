@@ -134,10 +134,6 @@ type IntegrationForm struct {
 	PushoverDevice                   string
 	PushoverPrefix                   string
 	ArchiveorgEnabled                bool
-	AIEnabled                        bool
-	AIProviderURL                    string
-	AIAPIKey                         string
-	AIModel                          string
 	GotifyEnabled                    bool
 	GotifyURL                        string
 	GotifyToken                      string
@@ -264,10 +260,6 @@ func (i IntegrationForm) Merge(integration *model.Integration) {
 	integration.PushoverDevice = i.PushoverDevice
 	integration.PushoverPrefix = i.PushoverPrefix
 	integration.ArchiveorgEnabled = i.ArchiveorgEnabled
-	integration.AIEnabled = i.AIEnabled
-	integration.AIProviderURL = i.AIProviderURL
-	integration.AIAPIKey = i.AIAPIKey
-	integration.AIModel = i.AIModel
 	integration.GotifyEnabled = i.GotifyEnabled
 	integration.GotifyURL = i.GotifyURL
 	integration.GotifyToken = i.GotifyToken
@@ -410,10 +402,6 @@ func NewIntegrationForm(r *http.Request) *IntegrationForm {
 		PushoverDevice:                   r.FormValue("pushover_device"),
 		PushoverPrefix:                   r.FormValue("pushover_prefix"),
 		ArchiveorgEnabled:                r.FormValue("archiveorg_enabled") == "1",
-		AIEnabled:                        r.FormValue("ai_enabled") == "1",
-		AIProviderURL:                    r.FormValue("ai_provider_url"),
-		AIAPIKey:                         r.FormValue("ai_api_key"),
-		AIModel:                          r.FormValue("ai_model"),
 		GotifyEnabled:                    r.FormValue("gotify_enabled") == "1",
 		GotifyURL:                        r.FormValue("gotify_url"),
 		GotifyToken:                      r.FormValue("gotify_token"),

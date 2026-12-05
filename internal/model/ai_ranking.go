@@ -9,7 +9,7 @@ import (
 	"miniflux.app/v2/internal/airanking"
 )
 
-// AISettings holds the personalized ranking, deal and push settings of a user.
+// AISettings holds the personalized ranking, watch and push settings of a user.
 type AISettings struct {
 	UserID                     int64
 	EmbeddingURL               string
@@ -22,7 +22,6 @@ type AISettings struct {
 	DedupThreshold             float64
 	DedupWindowHours           int
 	AutoReadFoldedDays         int
-	BaseCurrency               string
 	PushChannels               []string
 	PushDailyLimit             int
 	PushHighValueEnabled       bool
@@ -43,7 +42,6 @@ func DefaultAISettings(userID int64) *AISettings {
 		DailyExplorationLimit: 5,
 		DedupThreshold:        0.85,
 		DedupWindowHours:      48,
-		BaseCurrency:          "USD",
 		PushChannels:          []string{},
 		PushDailyLimit:        10,
 		PushQuietStart:        -1,
@@ -94,28 +92,22 @@ type AIClusterMember struct {
 	URL       string
 }
 
-// AIDealInsight is the deal card shown for a deal article.
-type AIDealInsight struct {
-	Unstructured     bool
-	CategoryKey      string
-	CategoryName     string
-	Fields           []AIDealField
-	Price            airanking.Money
-	ComparablePrice  float64
-	ComparableInBase *float64
-	BaseCurrency     string
-	FXDate           *time.Time
-	Valuation        airanking.DealValuation
-	ExpiresAt        *time.Time
-	Expired          bool
-	MatchedWatches   []string
-	DuplicateCount   int
+// AIWatch is a natural language condition checked on every article.
+type AIWatch struct {
+	ID          int64
+	UserID      int64
+	Condition   string
+	Enabled     bool
+	PushEnabled bool
+	CreatedAt   time.Time
+	MatchCount  int
 }
 
-// AIDealField is one displayed deal field.
-type AIDealField struct {
-	Label string
-	Value string
+// AIWatchMatch is a watch an article satisfies.
+type AIWatchMatch struct {
+	WatchID   int64
+	Condition string
+	Reason    string
 }
 
 // EntryAIInsight is everything the list templates show for an article.
@@ -128,8 +120,7 @@ type EntryAIInsight struct {
 	Reasons        []airanking.Contribution
 	ClusterID      int64
 	ClusterMembers []AIClusterMember
-	IsDeal         bool
-	Deal           *AIDealInsight
+	WatchMatches   []AIWatchMatch
 	ThumbedDown    bool
 	ThumbReason    string
 }

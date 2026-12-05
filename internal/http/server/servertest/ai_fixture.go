@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,12 +22,13 @@ import (
 )
 
 // fakeLLMAnalysis returns a deterministic analysis based on the title, so
-// the pipeline can be checked end to end without a real model.
-func fakeLLMAnalysis(title string) string {
+// the pipeline can be checked end to end without a real model. watchIDs are
+// the watch IDs listed in the system prompt.
+func fakeLLMAnalysis(title string, watchIDs []int64) string {
 	analysis := map[string]any{
 		"reason": "test", "summary": "Summary of " + title, "key_points": []string{}, "content_type": "news",
 		"topics": []string{"testing"}, "clickbait": 0, "info_density": 2, "promotional": 0, "originality": 2,
-		"writing_quality": 2, "reject_likelihood": 10, "deal": nil,
+		"writing_quality": 2, "reject_likelihood": 10, "watch_matches": []any{},
 	}
 	switch {
 	case strings.Contains(title, "Broken"):
@@ -35,35 +37,41 @@ func fakeLLMAnalysis(title string) string {
 		analysis["content_type"], analysis["clickbait"], analysis["promotional"], analysis["info_density"] = "promotion", 3, 3, 0
 		analysis["originality"], analysis["reject_likelihood"], analysis["topics"] = 0, 90, []string{"ads"}
 	case strings.Contains(title, "Mega sale"):
-		// The model sees a deal but cannot extract structured fields (a
-		// post listing many plans): it must go to the deals channel, not be
-		// folded as an advertorial.
-		analysis["content_type"], analysis["promotional"], analysis["clickbait"] = "deal", 3, 2
-		analysis["info_density"], analysis["reject_likelihood"] = 1, 70
-	case strings.Contains(title, "Frankfurt"):
-		// A deal no watch matches: it must still be stored (regression:
-		// an empty watch list was written as NULL and the save failed).
-		analysis["content_type"] = "deal"
-		analysis["deal"] = map[string]any{
-			"category": "vps",
-			"fields": map[string]any{
-				"memory": 4, "price": map[string]any{"amount": 3, "currency": "EUR"},
-				"billing_cycle": "month", "location": "Germany, Frankfurt",
-			},
+		// Looks like junk to the model but matches the watch: it must be
+		// pinned and never folded.
+		analysis["content_type"], analysis["promotional"], analysis["clickbait"] = "promotion", 3, 2
+		analysis["info_density"], analysis["reject_likelihood"] = 1, 90
+		if len(watchIDs) > 0 {
+			analysis["watch_matches"] = []any{map[string]any{"id": watchIDs[0], "reason": "Hosting plans are discounted"}}
 		}
+	case strings.Contains(title, "Frankfurt"):
+		// The model invents a watch ID: it must be dropped.
+		analysis["watch_matches"] = []any{map[string]any{"id": 987654321, "reason": "invented"}}
 	case strings.Contains(title, "VPS"):
-		analysis["content_type"] = "deal"
-		analysis["deal"] = map[string]any{
-			"category": "vps",
-			"fields": map[string]any{
-				"memory": 2, "price": map[string]any{"amount": 10, "currency": "USD"},
-				"billing_cycle": "year", "location": "Japan, Tokyo", "merchant": "ExampleHost",
-			},
-			"expires_at": time.Now().Add(72 * time.Hour).Format("2006-01-02"),
+		if len(watchIDs) > 0 {
+			analysis["watch_matches"] = []any{map[string]any{"id": watchIDs[0], "reason": "A Japan VPS under 30 USD"}}
 		}
 	}
 	encoded, _ := json.Marshal(analysis)
 	return string(encoded)
+}
+
+// promptWatchIDs extracts the "id: condition" lines of the Watches block.
+func promptWatchIDs(systemPrompt string) []int64 {
+	_, block, found := strings.Cut(systemPrompt, "\nWatches:\n")
+	if !found {
+		return nil
+	}
+	var ids []int64
+	for _, line := range strings.Split(block, "\n") {
+		idText, _, ok := strings.Cut(line, ": ")
+		id, err := strconv.ParseInt(idText, 10, 64)
+		if !ok || err != nil {
+			break
+		}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func newFakeLLM(t *testing.T) *httptest.Server {
@@ -78,7 +86,7 @@ func newFakeLLM(t *testing.T) *httptest.Server {
 			return
 		}
 		title := strings.SplitN(request.Messages[1].Content, "\n", 2)[0]
-		content, _ := json.Marshal(fakeLLMAnalysis(title))
+		content, _ := json.Marshal(fakeLLMAnalysis(title, promptWatchIDs(request.Messages[0].Content)))
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%s}}]}`, content)
 	}))
@@ -134,7 +142,7 @@ func (r *GotifyRecorder) All() []string {
 }
 
 // AIFixture is a user with a feed of representative articles, fake LLM,
-// embedding and Gotify services, a deal watch, and the AI backfill already
+// embedding and Gotify services, a watch, and the AI backfill already
 // run. It exercises the personalized ranking end to end.
 type AIFixture struct {
 	Store    *storage.Storage
@@ -220,20 +228,13 @@ func NewAIFixture(t *testing.T) *AIFixture {
 		t.Fatal(err)
 	}
 
-	watch := &airanking.DealWatch{Description: "Japan VPS under 30 USD", CategoryKey: "vps", Enabled: true, Conditions: []airanking.WatchCondition{
-		{Field: "location", Op: "contains", Value: "japan"},
-		{Field: "memory", Op: "gte", Value: 2.0},
-		{Field: airanking.ComparablePriceField, Op: "lte", Value: 30.0, Currency: "USD"},
-	}}
-	if _, err := store.AIDealCategories(user.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.CreateAIDealWatch(user.ID, watch); err != nil {
+	watchID, err := store.CreateAIWatch(user.ID, "Cheap hosting or VPS offers", true)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	integration.BackfillAISummaries(store, user.ID, userIntegrations, "en_US")
-	return &AIFixture{Store: store, User: user, Entries: byTitle, WatchID: watch.ID, Gotify: recorder, FeedID: feed.ID, Password: password}
+	return &AIFixture{Store: store, User: user, Entries: byTitle, WatchID: watchID, Gotify: recorder, FeedID: feed.ID, Password: password}
 }
 
 func (f *AIFixture) ID(title string) int64 {

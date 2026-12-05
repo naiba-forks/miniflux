@@ -48,7 +48,7 @@ var AIPushChannels = []string{
 
 // Push triggers.
 const (
-	aiPushTriggerDealWatch = "deal_watch"
+	aiPushTriggerWatch     = "watch"
 	aiPushTriggerHighValue = "high_value"
 )
 
@@ -73,6 +73,9 @@ type aiPushCandidate struct {
 	EntryID int64
 	Trigger string
 	Message aiPushMessage
+	// BatchLine names the entry in a merged message. A watch title only
+	// names the condition, so merged watch matches were indistinguishable.
+	BatchLine string
 }
 
 // AIPushChannelConfigured reports whether the integration of a channel is
@@ -203,46 +206,48 @@ func SendAIPushTest(channel string, i *model.Integration, language string) error
 	})
 }
 
-// queuePush collects notifications for the batch.
-func (p *aiEntryProcessor) queuePush(entry *model.Entry, analysis *airanking.Analysis, decision airanking.Decision, deal *storage.AIDealObservationRow, matched []airanking.DealWatch) {
+// queuePush collects notifications for the batch: articles matching a
+// watch with push enabled, and optionally very valuable articles.
+func (p *aiEntryProcessor) queuePush(entry *model.Entry, analysis *airanking.Analysis, decision airanking.Decision, matches []model.AIWatchMatch) {
 	if len(p.settings.PushChannels) == 0 {
 		return
 	}
 	printer := locale.NewPrinter(p.language)
-	if len(matched) > 0 && deal != nil {
-		names := make([]string, 0, len(matched))
-		for _, watch := range matched {
-			names = append(names, watch.Description)
+	pushWatch := make(map[int64]bool, len(p.watches))
+	for _, watch := range p.watches {
+		pushWatch[watch.ID] = watch.PushEnabled
+	}
+	var conditions, reasons []string
+	for _, match := range matches {
+		if !pushWatch[match.WatchID] {
+			continue
 		}
+		conditions = append(conditions, match.Condition)
+		if match.Reason != "" {
+			reasons = append(reasons, match.Reason)
+		}
+	}
+	if len(conditions) > 0 {
+		body := entry.Title
+		if len(reasons) > 0 {
+			body += "\n" + strings.Join(reasons, "; ")
+		}
+		title := printer.Printf("ai.push.watch_title", strings.Join(conditions, "; "))
 		p.pushCandidates = append(p.pushCandidates, aiPushCandidate{
-			EntryID: entry.ID,
-			Trigger: aiPushTriggerDealWatch,
-			Message: aiPushMessage{
-				Title: printer.Printf("ai.push.deal_title", strings.Join(names, "; ")),
-				Body:  entry.Title + "\n" + formatDealPushBody(printer, deal) + analysis.Summary,
-				URL:   entry.URL,
-			},
+			EntryID:   entry.ID,
+			Trigger:   aiPushTriggerWatch,
+			Message:   aiPushMessage{Title: title, Body: body + "\n" + analysis.Summary, URL: entry.URL},
+			BatchLine: entry.Title + " (" + title + ")",
 		})
 		return
 	}
-	if p.settings.PushHighValueEnabled && deal == nil && decision.PReject <= aiHighValueMaxReject && analysis.QualityScore() >= aiHighValueMinQuality {
+	if p.settings.PushHighValueEnabled && len(matches) == 0 && decision.PReject <= aiHighValueMaxReject && analysis.QualityScore() >= aiHighValueMinQuality {
 		p.pushCandidates = append(p.pushCandidates, aiPushCandidate{
 			EntryID: entry.ID,
 			Trigger: aiPushTriggerHighValue,
 			Message: aiPushMessage{Title: printer.Printf("ai.push.high_value_title", entry.Title), Body: analysis.Summary, URL: entry.URL},
 		})
 	}
-}
-
-func formatDealPushBody(printer *locale.Printer, deal *storage.AIDealObservationRow) string {
-	body := printer.Printf("ai.push.deal_price", deal.Observation.Price.Amount, deal.Observation.Price.Currency)
-	if deal.ComparableInBase != nil {
-		body += " · " + printer.Printf("ai.push.deal_comparable", *deal.ComparableInBase, deal.ComparableCurrency)
-	}
-	if deal.Observation.ExpiresAt != nil {
-		body += " · " + printer.Printf("ai.push.deal_expires", deal.Observation.ExpiresAt.Format("2006-01-02"))
-	}
-	return body + "\n"
 }
 
 // dispatchPushes sends the batch notifications. Several candidates are
@@ -319,7 +324,11 @@ func sendClaimedAIPushes(store *storage.Storage, user *model.User, userIntegrati
 		printer := locale.NewPrinter(user.Language)
 		parts := make([]string, 0, len(claimed))
 		for _, candidate := range claimed {
-			parts = append(parts, "• "+candidate.Message.Title+"\n  "+candidate.Message.URL)
+			line := candidate.BatchLine
+			if line == "" {
+				line = candidate.Message.Title
+			}
+			parts = append(parts, "• "+line+"\n  "+candidate.Message.URL)
 		}
 		message = aiPushMessage{Title: printer.Plural("ai.push.batch_title", len(claimed), len(claimed)), Body: strings.Join(parts, "\n")}
 	}

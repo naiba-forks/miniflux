@@ -3,7 +3,7 @@
 
 // Package airanking contains the pure logic of the personalized AI ranking:
 // structured LLM analysis, features, the Bayesian logistic regression model,
-// ranking decisions, event deduplication, the deal channel and metrics.
+// ranking decisions, event deduplication, watches and metrics.
 // It has no database or network access so every rule can be unit tested.
 package airanking // import "miniflux.app/v2/internal/airanking"
 
@@ -28,7 +28,6 @@ const (
 	ContentTypeTutorial  = "tutorial"
 	ContentTypeReview    = "review"
 	ContentTypeOpinion   = "opinion"
-	ContentTypeDeal      = "deal"
 	ContentTypePromotion = "promotion"
 	ContentTypeQuestion  = "question"
 	ContentTypeOther     = "other"
@@ -36,31 +35,30 @@ const (
 
 var validContentTypes = map[string]bool{
 	ContentTypeNews: true, ContentTypeTutorial: true, ContentTypeReview: true, ContentTypeOpinion: true,
-	ContentTypeDeal: true, ContentTypePromotion: true, ContentTypeQuestion: true, ContentTypeOther: true,
+	ContentTypePromotion: true, ContentTypeQuestion: true, ContentTypeOther: true,
 }
 
 // Analysis is the structured output of the LLM for one article.
 type Analysis struct {
-	Summary          string          `json:"summary"`
-	KeyPoints        []string        `json:"key_points"`
-	ContentType      string          `json:"content_type"`
-	Topics           []string        `json:"topics"`
-	Clickbait        int             `json:"clickbait"`
-	InfoDensity      int             `json:"info_density"`
-	Promotional      int             `json:"promotional"`
-	Originality      int             `json:"originality"`
-	WritingQuality   int             `json:"writing_quality"`
-	RejectLikelihood int             `json:"reject_likelihood"`
-	Reason           string          `json:"reason"`
-	Deal             *DealExtraction `json:"deal,omitempty"`
+	Summary          string       `json:"summary"`
+	KeyPoints        []string     `json:"key_points"`
+	ContentType      string       `json:"content_type"`
+	Topics           []string     `json:"topics"`
+	Clickbait        int          `json:"clickbait"`
+	InfoDensity      int          `json:"info_density"`
+	Promotional      int          `json:"promotional"`
+	Originality      int          `json:"originality"`
+	WritingQuality   int          `json:"writing_quality"`
+	RejectLikelihood int          `json:"reject_likelihood"`
+	Reason           string       `json:"reason"`
+	WatchMatches     []WatchMatch `json:"watch_matches,omitempty"`
 }
 
-// DealExtraction holds the raw deal fields extracted by the LLM. Fields are
-// normalized against the category definition by NormalizeDeal.
-type DealExtraction struct {
-	Category  string         `json:"category"`
-	Fields    map[string]any `json:"fields"`
-	ExpiresAt string         `json:"expires_at,omitempty"`
+// WatchMatch is a user watch the article satisfies, with the reason given
+// by the model.
+type WatchMatch struct {
+	WatchID int64  `json:"id"`
+	Reason  string `json:"reason"`
 }
 
 // RequiredAnalysisKeys lists keys the model must return. A missing key is a
@@ -89,13 +87,23 @@ func (a *Analysis) Normalize() error {
 	a.Reason = strings.TrimSpace(a.Reason)
 	a.KeyPoints = compactStrings(a.KeyPoints, 6)
 	a.Topics = normalizeTopics(a.Topics)
-	if a.Deal != nil && strings.TrimSpace(a.Deal.Category) == "" {
-		a.Deal = nil
-	}
-	if a.Deal != nil {
-		a.Deal.Category = strings.ToLower(strings.TrimSpace(a.Deal.Category))
-	}
 	return nil
+}
+
+// KeepWatchMatches drops matches on unknown watch IDs (the model may invent
+// IDs) and duplicate matches.
+func (a *Analysis) KeepWatchMatches(known map[int64]bool) {
+	kept := make([]WatchMatch, 0, len(a.WatchMatches))
+	seen := map[int64]bool{}
+	for _, match := range a.WatchMatches {
+		if !known[match.WatchID] || seen[match.WatchID] {
+			continue
+		}
+		seen[match.WatchID] = true
+		match.Reason = strings.TrimSpace(match.Reason)
+		kept = append(kept, match)
+	}
+	a.WatchMatches = kept
 }
 
 // QualityScore returns a value in [0,1] built from the quality judgments.
@@ -103,10 +111,12 @@ func (a *Analysis) QualityScore() float64 {
 	return float64(a.InfoDensity+a.Originality+a.WritingQuality) / float64(3*maxOrdinal)
 }
 
-// LegacyScore maps a reject probability to the historical 1-10 ai_score so
-// existing templates and API clients keep working.
-func LegacyScore(pReject float64) int {
-	score := 1 + int(math.Round(9*(1-pReject)))
+// DisplayScore maps the decision to the 1-10 ai_score shown in lists and
+// returned by the API. It uses RankScore, the value lists are sorted by.
+// A score from P(reject) alone was 10/10 for most entries at cold start,
+// because P(reject) is near 0 until the user gives feedback.
+func (d Decision) DisplayScore() int {
+	score := 1 + int(math.Round(9*d.RankScore))
 	return clampInt(score, 1, 10)
 }
 

@@ -130,7 +130,8 @@
                 </span>
             </header>
             {{ template "ai_entry_insight" dict "insight" $insight }}
-            {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry }}
+            {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry "aiInsight" $insight }}
+            {{ template "ai_reason_picker" $insight }}
         </article>
         {{ end }}
     </div>

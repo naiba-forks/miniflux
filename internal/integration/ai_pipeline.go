@@ -20,11 +20,8 @@ import (
 // carry almost no weight after decay.
 const aiRankingEventWindow = 365 * 24 * time.Hour
 
-// Deal history window used for valuation.
-const aiDealHistoryWindow = 90 * 24 * time.Hour
-
 // aiEntryProcessor processes entries of one user. Context that does not
-// change during a batch (settings, model, statistics, categories) is
+// change during a batch (settings, model, statistics, watches) is
 // loaded once.
 type aiEntryProcessor struct {
 	store            *storage.Storage
@@ -36,10 +33,7 @@ type aiEntryProcessor struct {
 	embedder         *ai.EmbeddingClient
 	ranking          *airanking.Model
 	stats            *airanking.RankingStats
-	categories       map[string]airanking.DealCategory
-	enabledCategory  []airanking.DealCategory
-	watches          []airanking.DealWatch
-	fx               *airanking.FXRates
+	watches          []model.AIWatch
 	clusterCands     []airanking.ClusterCandidate
 	explorationsLeft int
 	unfreeze         bool
@@ -80,22 +74,14 @@ func newAIEntryProcessor(store *storage.Storage, userIntegrations *model.Integra
 	}
 	processor.ranking, processor.stats = state.model, state.stats
 
-	categories, err := store.AIDealCategories(userID)
+	watches, err := store.AIWatches(userID)
 	if err != nil {
 		return nil, err
 	}
-	processor.categories = make(map[string]airanking.DealCategory, len(categories))
-	for _, category := range categories {
-		processor.categories[category.Key] = category
-		if category.Enabled {
-			processor.enabledCategory = append(processor.enabledCategory, category)
+	for _, watch := range watches {
+		if watch.Enabled {
+			processor.watches = append(processor.watches, watch)
 		}
-	}
-	if processor.watches, err = store.AIDealWatches(userID); err != nil {
-		return nil, err
-	}
-	if processor.fx, _, err = store.LatestAIFXRates(); err != nil {
-		return nil, err
 	}
 
 	if processor.embedder != nil {
@@ -208,7 +194,7 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 		Language:        p.language,
 		InterestProfile: p.settings.InterestProfile,
 		Examples:        analysisExamples(examples),
-		DealCategories:  p.enabledCategory,
+		Watches:         p.analysisWatches(),
 	})
 	if err != nil {
 		return err
@@ -223,7 +209,7 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 		}
 	}
 
-	deal, matchedWatches := p.prepareDeal(entry, analysis)
+	matches := p.watchMatches(analysis)
 
 	input, _ := p.stats.FeatureInputFor(fact)
 	decision := airanking.Decide(p.ranking, airanking.DecisionInput{
@@ -231,13 +217,13 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 		Features:           airanking.BuildFeatures(input),
 		Quality:            analysis.QualityScore(),
 		FoldThreshold:      p.settings.FoldThreshold,
-		ExplorationAllowed: p.explorationsLeft > 0 && deal == nil,
+		ExplorationAllowed: p.explorationsLeft > 0 && len(matches) == 0,
 	})
 	if decision.Exploration {
 		p.explorationsLeft--
 	}
-	if deal != nil {
-		// Deals are routed by watches, not folded by the article model.
+	if len(matches) > 0 {
+		// The user asked to see these articles: never fold them.
 		decision.Folded, decision.Exploration = false, false
 	}
 
@@ -259,7 +245,7 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 	if vector == nil {
 		result.EmbeddingModel = ""
 	}
-	if err := p.store.SaveEntryAIResult(entry, result, airanking.LegacyScore(decision.PReject), deal, p.unfreeze); err != nil {
+	if err := p.store.SaveEntryAIResult(entry, result, decision.DisplayScore(), matches, p.unfreeze); err != nil {
 		return err
 	}
 	if clusterID != 0 {
@@ -272,8 +258,8 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 	}
 
 	entry.AISummary = analysis.Summary
-	entry.AIScore = airanking.LegacyScore(decision.PReject)
-	p.queuePush(entry, analysis, decision, deal, matchedWatches)
+	entry.AIScore = decision.DisplayScore()
+	p.queuePush(entry, analysis, decision, matches)
 	return nil
 }
 
@@ -334,68 +320,30 @@ func (p *aiEntryProcessor) assignCluster(entry *model.Entry, vector []float32, a
 	return clusterID, len(candidatesForRepresentative), representative == entry.ID, nil
 }
 
-// prepareDeal normalizes a deal, converts its comparable price to the base
-// currency and matches watches. Invalid extractions are treated as regular
-// articles (logged), never as a deal with guessed values.
-func (p *aiEntryProcessor) prepareDeal(entry *model.Entry, analysis *airanking.Analysis) (*storage.AIDealObservationRow, []airanking.DealWatch) {
-	if analysis.Deal == nil {
-		return p.unstructuredDeal(entry, analysis, ""), nil
-	}
-	category, ok := p.categories[analysis.Deal.Category]
-	if !ok || !category.Enabled {
-		return p.unstructuredDeal(entry, analysis, ""), nil
-	}
-	observation, err := airanking.NormalizeDeal(&category, analysis.Deal)
-	if err != nil {
-		slog.Info("AI ranking: deal extraction incomplete, listed as an unstructured deal",
-			slog.Int64("entry_id", entry.ID), slog.String("category", category.Key), slog.Any("error", err))
-		return p.unstructuredDeal(entry, analysis, category.Key), nil
-	}
-	row := &storage.AIDealObservationRow{Observation: observation}
-	base := p.settings.BaseCurrency
-	if converted, ok := p.fx.Convert(observation.ComparablePrice, observation.Price.Currency, base); ok {
-		row.ComparableInBase = &converted
-		row.ComparableCurrency = base
-		if observation.Price.Currency != base && p.fx != nil {
-			date := p.fx.Date
-			row.FXDate = &date
-		}
-	} else {
-		// Without rates only same-currency comparison is possible.
-		comparable := observation.ComparablePrice
-		row.ComparableInBase = &comparable
-		row.ComparableCurrency = observation.Price.Currency
-	}
-
-	var matched []airanking.DealWatch
+// analysisWatches lists the enabled watches for the prompt.
+func (p *aiEntryProcessor) analysisWatches() []ai.AnalysisWatch {
+	watches := make([]ai.AnalysisWatch, 0, len(p.watches))
 	for _, watch := range p.watches {
-		if watch.Matches(observation, p.fx.Convert) {
-			matched = append(matched, watch)
-			row.MatchedWatchIDs = append(row.MatchedWatchIDs, watch.ID)
-		}
+		watches = append(watches, ai.AnalysisWatch{ID: watch.ID, Condition: watch.Condition})
 	}
-	return row, matched
+	return watches
 }
 
-// unstructuredDeal keeps an article the model classified as a deal in the
-// deals channel even when no structured fields could be extracted (e.g. a
-// post listing dozens of plans). Without this, such posts were scored as
-// advertorials and folded. They have no price: no valuation, no watch.
-func (p *aiEntryProcessor) unstructuredDeal(entry *model.Entry, analysis *airanking.Analysis, categoryKey string) *storage.AIDealObservationRow {
-	if analysis.ContentType != airanking.ContentTypeDeal {
-		return nil
+// watchMatches keeps the model's matches on enabled watches only; the model
+// may return IDs that do not exist.
+func (p *aiEntryProcessor) watchMatches(analysis *airanking.Analysis) []model.AIWatchMatch {
+	byID := make(map[int64]model.AIWatch, len(p.watches))
+	known := make(map[int64]bool, len(p.watches))
+	for _, watch := range p.watches {
+		byID[watch.ID] = watch
+		known[watch.ID] = true
 	}
-	return &storage.AIDealObservationRow{
-		Unstructured: true,
-		Observation: &airanking.DealObservation{
-			CategoryKey: categoryKey,
-			Fields:      map[string]any{},
-			// Unique keys: unstructured posts are neither grouped nor
-			// counted as duplicates of each other.
-			GroupKey: fmt.Sprintf("unstructured|%d", entry.ID),
-			DealKey:  fmt.Sprintf("unstructured|%d", entry.ID),
-		},
+	analysis.KeepWatchMatches(known)
+	matches := make([]model.AIWatchMatch, 0, len(analysis.WatchMatches))
+	for _, match := range analysis.WatchMatches {
+		matches = append(matches, model.AIWatchMatch{WatchID: match.WatchID, Condition: byID[match.WatchID].Condition, Reason: match.Reason})
 	}
+	return matches
 }
 
 // processAIEntries runs the processor over entries with the shared

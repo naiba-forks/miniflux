@@ -34,13 +34,13 @@ func (h *handler) showFeedEntriesPage(w http.ResponseWriter, r *http.Request) {
 
 	offset := request.QueryIntParam(r, "offset", 0)
 
-	// With AI configured, the unread list is personalized: folded entries,
-	// unmatched deals and cluster duplicates move out of the main list.
+	// With AI configured, the unread list is personalized: folded entries and
+	// cluster duplicates move out of the main list.
 	aiConfigured := h.store.IsAIEnabled(user.ID)
 	unreadEntries := func(offset int) (model.Entries, int, error) {
 		builder := h.store.NewEntryQueryBuilder(user.ID)
 		if aiConfigured {
-			builder.WithAIMainList(false).WithAIPinnedDealsFirst().WithAIRankSorting()
+			builder.WithAIMainList(false).WithAIPinnedWatchesFirst().WithAIRankSorting()
 		}
 		return builder.
 			WithFeedID(feed.ID).

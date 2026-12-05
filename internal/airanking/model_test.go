@@ -151,7 +151,8 @@ func TestBuildLabelsRules(t *testing.T) {
 		{EntryID: 3, Type: EventSeenMarkedRead, CreatedAt: base},
 		{EntryID: 3, Type: EventStarred, CreatedAt: base.Add(time.Minute)},
 		{EntryID: 4, Type: EventFoldedExpanded, CreatedAt: base},
-		{EntryID: 5, Type: EventDealFeedback, Reason: "not_needed", CreatedAt: base},
+		// Stored by the removed deals feature; old rows stay in the database.
+		{EntryID: 5, Type: "deal_feedback", Reason: "not_needed", CreatedAt: base},
 	}
 	labels := BuildLabels(events, 0.3)
 	got := map[int64]Label{}
@@ -174,7 +175,7 @@ func TestBuildLabelsRules(t *testing.T) {
 		t.Error("expanding the folded section alone is not a label")
 	}
 	if _, ok := got[5]; ok {
-		t.Error("deal feedback must not train the main model")
+		t.Error("event types without a label rule (legacy deal feedback) must be ignored")
 	}
 }
 
@@ -255,8 +256,19 @@ func TestAnalysisNormalize(t *testing.T) {
 	if err := (&Analysis{Summary: "x", ContentType: "rumor"}).Normalize(); err == nil {
 		t.Fatal("unknown content type must fail")
 	}
-	if LegacyScore(0) != 10 || LegacyScore(1) != 1 {
-		t.Fatal("legacy score mapping")
+}
+
+// The displayed score must separate articles the ranking separates. At cold
+// start P(reject) is near 0 for almost every article, so a score from
+// P(reject) alone showed 10/10 for most of a list.
+func TestDisplayScoreFollowsRankScore(t *testing.T) {
+	excellent := Decision{PReject: 0.01, RankScore: 0.99}
+	ordinary := Decision{PReject: 0.01, RankScore: 0.6}
+	if excellent.DisplayScore() != 10 || ordinary.DisplayScore() != 6 {
+		t.Fatalf("expected 10 and 6, got %d and %d", excellent.DisplayScore(), ordinary.DisplayScore())
+	}
+	if (Decision{PReject: 1, RankScore: 0}).DisplayScore() != 1 {
+		t.Fatal("the lowest rank must show 1")
 	}
 }
 
@@ -312,5 +324,51 @@ func TestSeenFoldedEntriesAreNotLabels(t *testing.T) {
 	}
 	if got[3].Y != 0 || got[3].Weight != 1 {
 		t.Fatalf("an explicit 'should not be folded' is still a strong negative, got %+v", got[3])
+	}
+}
+
+// Every branch of BuildFeatures must reach a declared feature, and each
+// content type must set exactly its own indicator.
+func TestBuildFeaturesCoversEveryBranch(t *testing.T) {
+	for contentType, feature := range contentTypeFeatures {
+		x := BuildFeatures(FeatureInput{
+			Analysis:         &Analysis{ContentType: contentType, Clickbait: 3},
+			GlobalRejectRate: 0.2,
+			Neighbors:        NeighborStats{WeightedRejects: 2, WeightedTotal: 2, MaxRejectSimilarity: 0.9},
+			Feed:             RateStats{Rejects: 5, Total: 10},
+			Topics:           []RateStats{{Rejects: 3, Total: 4}},
+			ClusterSize:      3,
+			ContentLength:    100,
+		})
+		if x[featureIndex[feature]] != 1 || x[featureIndex["bias"]] != 1 {
+			t.Fatalf("%s: indicator or bias wrong: %v", contentType, x)
+		}
+		for other, otherFeature := range contentTypeFeatures {
+			if other != contentType && x[featureIndex[otherFeature]] != 0 {
+				t.Fatalf("%s also set %s", contentType, otherFeature)
+			}
+		}
+		for _, name := range []string{"neighbor_reject", "max_reject_similarity", "feed_reject", "topic_reject", "duplicate_member", "cluster_size", "length_short"} {
+			if x[featureIndex[name]] == 0 {
+				t.Fatalf("%s must be set by this input", name)
+			}
+		}
+	}
+	other := BuildFeatures(FeatureInput{Analysis: &Analysis{ContentType: ContentTypeOther}, GlobalRejectRate: 0.2, ContentLength: 5000})
+	for _, feature := range contentTypeFeatures {
+		if other[featureIndex[feature]] != 0 {
+			t.Fatal("other is the baseline without indicator")
+		}
+	}
+	if other[featureIndex["length_long"]] != 1 {
+		t.Fatal("long articles set length_long")
+	}
+}
+
+func TestKeepWatchMatchesDropsUnknownAndDuplicates(t *testing.T) {
+	a := &Analysis{WatchMatches: []WatchMatch{{WatchID: 1, Reason: " ok "}, {WatchID: 9, Reason: "invented"}, {WatchID: 1, Reason: "again"}}}
+	a.KeepWatchMatches(map[int64]bool{1: true, 2: true})
+	if len(a.WatchMatches) != 1 || a.WatchMatches[0].WatchID != 1 || a.WatchMatches[0].Reason != "ok" {
+		t.Fatalf("unexpected matches %+v", a.WatchMatches)
 	}
 }

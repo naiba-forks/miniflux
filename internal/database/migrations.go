@@ -1874,4 +1874,52 @@ var migrations = [...]func(tx *sql.Tx) error{
 		`)
 		return err
 	},
+	func(tx *sql.Tx) (err error) {
+		// Replace the deal channel (product categories, price history and
+		// exchange rates) with generic watches: a natural language
+		// condition the model checks on every article. A feed reader
+		// serves all users, so it must not carry a shopping-specific
+		// module. Existing deal watches keep their text as the condition.
+		_, err = tx.Exec(`
+			CREATE TABLE ai_watches (
+				id bigserial PRIMARY KEY,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				condition text NOT NULL,
+				enabled bool NOT NULL DEFAULT true,
+				push_enabled bool NOT NULL DEFAULT true,
+				created_at timestamp with time zone NOT NULL DEFAULT now()
+			);
+			CREATE INDEX ai_watches_user_idx ON ai_watches (user_id);
+
+			CREATE TABLE entry_ai_watch_matches (
+				entry_id bigint NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+				watch_id bigint NOT NULL REFERENCES ai_watches(id) ON DELETE CASCADE,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				reason text NOT NULL DEFAULT '',
+				matched_at timestamp with time zone NOT NULL DEFAULT now(),
+				PRIMARY KEY (entry_id, watch_id)
+			);
+			CREATE INDEX entry_ai_watch_matches_watch_idx ON entry_ai_watch_matches (watch_id, matched_at DESC);
+
+			INSERT INTO ai_watches (user_id, condition, enabled, created_at)
+				SELECT user_id, description, enabled, created_at FROM ai_deal_watches ORDER BY id;
+
+			DROP TABLE ai_deal_observations;
+			DROP TABLE ai_deal_watches;
+			DROP TABLE ai_deal_categories;
+			DROP TABLE ai_fx_rates;
+			ALTER TABLE ai_settings DROP COLUMN base_currency;
+		`)
+		return err
+	},
+	func(tx *sql.Tx) (err error) {
+		// ai_score now follows rank_score (airanking.Decision.DisplayScore);
+		// recompute the stored value of analyzed entries.
+		_, err = tx.Exec(`
+			UPDATE entries e SET ai_score = LEAST(10, GREATEST(1, 1 + round(9 * a.rank_score)::int))
+			FROM entry_ai_analysis a
+			WHERE a.entry_id = e.id AND e.ai_score <> LEAST(10, GREATEST(1, 1 + round(9 * a.rank_score)::int));
+		`)
+		return err
+	},
 }

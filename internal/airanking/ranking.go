@@ -64,20 +64,16 @@ const (
 	EventUnfoldCorrection = "unfold_correction"
 	EventFoldedExpanded   = "folded_expanded"
 	EventClusterSplit     = "cluster_split"
-	EventDealFeedback     = "deal_feedback"
 )
 
 // Thumb-down reasons for regular articles.
 var ThumbDownReasons = []string{"clickbait", "poor_writing", "duplicate", "promotional", "not_interested", "unanswered_question"}
 
-// Thumb-down reasons for deals; they only affect the deal channel.
-var DealFeedbackReasons = []string{"not_worth", "not_needed", "duplicate"}
-
 // ValidEventTypes lists event types accepted from the web UI.
 var ValidEventTypes = map[string]bool{
 	EventThumbDown: true, EventThumbDownRevoked: true, EventOpened: true, EventStarred: true,
 	EventUnstarred: true, EventUnfoldCorrection: true, EventFoldedExpanded: true,
-	EventClusterSplit: true, EventDealFeedback: true, EventSeenMarkedRead: true,
+	EventClusterSplit: true, EventSeenMarkedRead: true,
 }
 
 // IsValidReason reports whether the reason is allowed for the event type.
@@ -89,8 +85,6 @@ func IsValidReason(eventType, reason string) bool {
 	switch eventType {
 	case EventThumbDown:
 		allowed = ThumbDownReasons
-	case EventDealFeedback:
-		allowed = DealFeedbackReasons
 	default:
 		return false
 	}
