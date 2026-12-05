@@ -904,5 +904,7 @@
     "ai.deal_value.year": "年付",
     "ai.deal_value.two_years": "两年付",
     "ai.deal_value.three_years": "三年付",
-    "ai.deal_value.once": "一次性"
+    "ai.deal_value.once": "一次性",
+    "ai.deal_unstructured": "未能提取价格",
+    "ai.deal_category_unknown": "优惠"
 }

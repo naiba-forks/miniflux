@@ -332,17 +332,17 @@ func (p *aiEntryProcessor) assignCluster(entry *model.Entry, vector []float32, a
 // articles (logged), never as a deal with guessed values.
 func (p *aiEntryProcessor) prepareDeal(entry *model.Entry, analysis *airanking.Analysis) (*storage.AIDealObservationRow, []airanking.DealWatch) {
 	if analysis.Deal == nil {
-		return nil, nil
+		return p.unstructuredDeal(entry, analysis, ""), nil
 	}
 	category, ok := p.categories[analysis.Deal.Category]
 	if !ok || !category.Enabled {
-		return nil, nil
+		return p.unstructuredDeal(entry, analysis, ""), nil
 	}
 	observation, err := airanking.NormalizeDeal(&category, analysis.Deal)
 	if err != nil {
-		slog.Info("AI ranking: deal extraction incomplete, handled as a regular article",
+		slog.Info("AI ranking: deal extraction incomplete, listed as an unstructured deal",
 			slog.Int64("entry_id", entry.ID), slog.String("category", category.Key), slog.Any("error", err))
-		return nil, nil
+		return p.unstructuredDeal(entry, analysis, category.Key), nil
 	}
 	row := &storage.AIDealObservationRow{Observation: observation}
 	base := p.settings.BaseCurrency
@@ -368,6 +368,27 @@ func (p *aiEntryProcessor) prepareDeal(entry *model.Entry, analysis *airanking.A
 		}
 	}
 	return row, matched
+}
+
+// unstructuredDeal keeps an article the model classified as a deal in the
+// deals channel even when no structured fields could be extracted (e.g. a
+// post listing dozens of plans). Without this, such posts were scored as
+// advertorials and folded. They have no price: no valuation, no watch.
+func (p *aiEntryProcessor) unstructuredDeal(entry *model.Entry, analysis *airanking.Analysis, categoryKey string) *storage.AIDealObservationRow {
+	if analysis.ContentType != airanking.ContentTypeDeal {
+		return nil
+	}
+	return &storage.AIDealObservationRow{
+		Unstructured: true,
+		Observation: &airanking.DealObservation{
+			CategoryKey: categoryKey,
+			Fields:      map[string]any{},
+			// Unique keys: unstructured posts are neither grouped nor
+			// counted as duplicates of each other.
+			GroupKey: fmt.Sprintf("unstructured|%d", entry.ID),
+			DealKey:  fmt.Sprintf("unstructured|%d", entry.ID),
+		},
+	}
 }
 
 // processAIEntries runs the processor over entries with the shared

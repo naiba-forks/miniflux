@@ -68,7 +68,11 @@
 <div class="ai-deal-card{{ if .Expired }} ai-deal-expired{{ end }}">
     <div class="ai-deal-header">
         <span class="ai-badge">{{ .CategoryName }}</span>
+        {{ if .Unstructured }}
+        <span class="ai-muted">{{ t "ai.deal_unstructured" }}</span>
+        {{ else }}
         <strong class="ai-deal-price">{{ aiMoney .Price.Amount .Price.Currency }}</strong>
+        {{ end }}
         {{ if and .ComparableInBase (ne .BaseCurrency "") }}
         <span class="ai-muted">≈ {{ aiMoney .ComparablePrice .BaseCurrency }} {{ if eq .CategoryKey "vps" }}{{ t "ai.deal_per_year" }}{{ end }}</span>
         {{ end }}
@@ -82,7 +86,8 @@
     </dl>
     {{ end }}
     <p class="ai-deal-valuation">
-        {{ if .Valuation.Sufficient }}
+        {{ if .Unstructured }}
+        {{ else if .Valuation.Sufficient }}
             {{ if gt .Valuation.DiscountVsMedian 0.0 }}
             {{ t "ai.deal_cheaper_than_median" (printf "%.0f" (aiPercent .Valuation.DiscountVsMedian)) .Valuation.SampleCount }}
             {{ else }}

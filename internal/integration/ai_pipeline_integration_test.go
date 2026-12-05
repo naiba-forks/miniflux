@@ -23,8 +23,22 @@ func TestAIPipelineEndToEnd(t *testing.T) {
 	f := servertest.NewAIFixture(t)
 	analyses := f.Analyses(t)
 
-	if len(analyses) != 6 {
-		t.Fatalf("expected 6 analyzed entries (all but the broken one), got %d", len(analyses))
+	if len(analyses) != 8 {
+		t.Fatalf("expected 8 analyzed entries (all but the broken one), got %d", len(analyses))
+	}
+	unstructured, err := f.Store.AIDealRows(f.User.ID, []int64{f.ID("Mega sale on hosting plans")})
+	if err != nil || unstructured[f.ID("Mega sale on hosting plans")] == nil {
+		t.Fatalf("a deal without structured fields must still go to the deals channel: %+v (%v)", unstructured, err)
+	}
+	if row := unstructured[f.ID("Mega sale on hosting plans")]; row.ComparablePrice != nil || row.Currency != "" {
+		t.Fatalf("an unstructured deal has no price to compare: %+v", row)
+	}
+	if analyses[f.ID("Mega sale on hosting plans")].Folded {
+		t.Fatal("deals are never folded as advertorials")
+	}
+	unmatched, err := f.Store.AIDealRows(f.User.ID, []int64{f.ID("Frankfurt server sale")})
+	if err != nil || unmatched[f.ID("Frankfurt server sale")] == nil || len(unmatched[f.ID("Frankfurt server sale")].MatchedWatchIDs) != 0 {
+		t.Fatalf("a deal matching no watch must be stored with an empty watch list: %+v (%v)", unmatched, err)
 	}
 	if _, ok := analyses[f.ID("Broken article")]; ok {
 		t.Fatal("an invalid model response must not produce an analysis")
@@ -69,7 +83,7 @@ func TestAIPipelineEndToEnd(t *testing.T) {
 	for _, id := range mainIDs {
 		inMain[id] = true
 	}
-	if inMain[f.ID("Junk buy now")] || inMain[f.ID("Broken article")] {
+	if inMain[f.ID("Junk buy now")] || inMain[f.ID("Broken article")] || inMain[f.ID("Frankfurt server sale")] || inMain[f.ID("Mega sale on hosting plans")] {
 		t.Fatal("folded and unprocessed entries must not be in the AI main list")
 	}
 	if inMain[f.ID("Story A first")] == inMain[f.ID("Story A copy")] {

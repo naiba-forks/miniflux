@@ -34,6 +34,23 @@ func fakeLLMAnalysis(title string) string {
 	case strings.Contains(title, "Junk"):
 		analysis["content_type"], analysis["clickbait"], analysis["promotional"], analysis["info_density"] = "promotion", 3, 3, 0
 		analysis["originality"], analysis["reject_likelihood"], analysis["topics"] = 0, 90, []string{"ads"}
+	case strings.Contains(title, "Mega sale"):
+		// The model sees a deal but cannot extract structured fields (a
+		// post listing many plans): it must go to the deals channel, not be
+		// folded as an advertorial.
+		analysis["content_type"], analysis["promotional"], analysis["clickbait"] = "deal", 3, 2
+		analysis["info_density"], analysis["reject_likelihood"] = 1, 70
+	case strings.Contains(title, "Frankfurt"):
+		// A deal no watch matches: it must still be stored (regression:
+		// an empty watch list was written as NULL and the save failed).
+		analysis["content_type"] = "deal"
+		analysis["deal"] = map[string]any{
+			"category": "vps",
+			"fields": map[string]any{
+				"memory": 4, "price": map[string]any{"amount": 3, "currency": "EUR"},
+				"billing_cycle": "month", "location": "Germany, Frankfurt",
+			},
+		}
 	case strings.Contains(title, "VPS"):
 		analysis["content_type"] = "deal"
 		analysis["deal"] = map[string]any{
@@ -153,6 +170,8 @@ func NewAIFixture(t *testing.T) *AIFixture {
 		{"Story A first", story + " analysts say"},
 		{"Story A copy", story + " experts say"},
 		{"VPS Tokyo offer", "Tokyo VPS 2GB memory only 10 USD per year with coupon."},
+		{"Frankfurt server sale", "Frankfurt server 4GB memory for 3 EUR monthly."},
+		{"Mega sale on hosting plans", "Dozens of hosting plans discounted this weekend, see the table."},
 		{"Broken article", "This one makes the fake model return invalid output."},
 	}
 	entries := make(model.Entries, 0, len(articles))

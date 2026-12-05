@@ -1863,4 +1863,15 @@ var migrations = [...]func(tx *sql.Tx) error{
 		`)
 		return err
 	},
+	func(tx *sql.Tx) (err error) {
+		// Real Qwen3-Embedding vectors (512 dims) put duplicate coverage of
+		// one story around 0.87-0.88 and distinct offers of the same kind
+		// around 0.74-0.79, so 0.88 missed real duplicates. Settings still
+		// on the old default move to 0.85; customized values are kept.
+		_, err = tx.Exec(`
+			ALTER TABLE ai_settings ALTER COLUMN dedup_threshold SET DEFAULT 0.85;
+			UPDATE ai_settings SET dedup_threshold = 0.85 WHERE dedup_threshold = 0.88::real;
+		`)
+		return err
+	},
 }

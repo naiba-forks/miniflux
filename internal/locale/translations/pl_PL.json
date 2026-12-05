@@ -958,5 +958,7 @@
     "ai.deal_value.year": "yearly",
     "ai.deal_value.two_years": "every 2 years",
     "ai.deal_value.three_years": "every 3 years",
-    "ai.deal_value.once": "one-time"
+    "ai.deal_value.once": "one-time",
+    "ai.deal_unstructured": "Price not extracted",
+    "ai.deal_category_unknown": "Deal"
 }

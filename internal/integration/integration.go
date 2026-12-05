@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"time"
 
 	"miniflux.app/v2/internal/integration/apprise"
 	"miniflux.app/v2/internal/integration/archiveorg"
@@ -887,6 +888,13 @@ func runAIBackfill(store *storage.Storage, userID int64, userIntegrations *model
 		finishAIProcessing(userID, AIProcessingStatusFailed, err)
 		return
 	}
+	// A manual backfill may run before the worker ever fetched exchange
+	// rates; without them deal prices are only comparable in their own
+	// currency, so refresh first. Failure only limits the comparison.
+	if err := RefreshAIFXRatesIfDue(store, time.Now()); err != nil {
+		slog.Warn("AI backfill: exchange rate refresh failed", slog.Any("error", err))
+	}
+
 	total, err := countAIProcessingEntries(store, userID, force)
 	if err != nil {
 		recordAIProcessingFailure(userID, err)

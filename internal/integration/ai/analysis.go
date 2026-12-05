@@ -62,7 +62,7 @@ func buildAnalysisPrompt(input AnalysisInput) string {
 	b.WriteString("- reject_likelihood (0-100): probability that THIS user would mark the article as unwanted, using the profile and examples below when present.\n")
 	if len(input.DealCategories) > 0 {
 		b.WriteString("- deal: only when content_type is deal and it matches a category below, an object {\"category\": key, \"fields\": {...}, \"expires_at\": \"YYYY-MM-DD\" or \"\"}; otherwise null. ")
-		b.WriteString("Money fields are objects {\"amount\": number, \"currency\": \"ISO 4217 code\"}. Convert values into the listed units. Omit unknown fields instead of guessing.\n")
+		b.WriteString("Money fields are objects {\"amount\": number, \"currency\": \"ISO 4217 code\"}. Convert values into the listed units. Omit unknown fields instead of guessing. When the post lists several plans or offers, extract the single plan with the lowest price.\n")
 		b.WriteString("Deal categories:\n")
 		for _, category := range input.DealCategories {
 			b.WriteString(fmt.Sprintf("  * %s (%s): %s. Fields:", category.Key, category.Name, category.Description))

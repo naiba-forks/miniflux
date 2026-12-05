@@ -208,11 +208,14 @@ func (h *handler) unreadEntryIDs(userID int64, ids []int64) (map[int64]bool, err
 func (h *handler) buildDealInsight(user *model.User, settings *model.AISettings, printer *locale.Printer, deal *storage.AIDealRow, categories map[string]airanking.DealCategory, watches map[int64]string) *model.AIDealInsight {
 	insight := &model.AIDealInsight{
 		CategoryKey:    deal.CategoryKey,
-		Price:          airanking.Money{Amount: deal.Price, Currency: deal.Currency},
+		Unstructured:   deal.Price == nil,
 		BaseCurrency:   deal.ComparableCurrency,
 		FXDate:         deal.FXDate,
 		ExpiresAt:      deal.ExpiresAt,
 		DuplicateCount: deal.DuplicateCount,
+	}
+	if deal.Price != nil {
+		insight.Price = airanking.Money{Amount: *deal.Price, Currency: deal.Currency}
 	}
 	if deal.ExpiresAt != nil && deal.ExpiresAt.Before(time.Now()) {
 		insight.Expired = true
@@ -228,6 +231,9 @@ func (h *handler) buildDealInsight(user *model.User, settings *model.AISettings,
 	}
 	category, ok := categories[deal.CategoryKey]
 	insight.CategoryName = deal.CategoryKey
+	if deal.CategoryKey == "" {
+		insight.CategoryName = printer.Print("ai.deal_category_unknown")
+	}
 	if ok {
 		insight.CategoryName = category.Name
 		for _, field := range category.Fields {

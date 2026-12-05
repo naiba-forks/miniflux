@@ -176,7 +176,7 @@ type AIDealRow struct {
 	Fields             map[string]any
 	GroupKey           string
 	DealKey            string
-	Price              float64
+	Price              *float64
 	Currency           string
 	ComparablePrice    *float64
 	ComparableCurrency string
@@ -206,16 +206,19 @@ func (s *Storage) AIDealRows(userID int64, entryIDs []int64) (map[int64]*AIDealR
 	for rows.Next() {
 		row := &AIDealRow{}
 		var fields []byte
-		var comparable sql.NullFloat64
+		var comparable, price sql.NullFloat64
 		var fxDate, expiresAt sql.NullTime
 		var watchIDs pq.Int64Array
-		if err := rows.Scan(&row.EntryID, &row.CategoryKey, &fields, &row.GroupKey, &row.DealKey, &row.Price, &row.Currency,
+		if err := rows.Scan(&row.EntryID, &row.CategoryKey, &fields, &row.GroupKey, &row.DealKey, &price, &row.Currency,
 			&comparable, &row.ComparableCurrency, &fxDate, &expiresAt, &watchIDs, &row.ObservedAt, &row.DuplicateCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(fields, &row.Fields)
 		if comparable.Valid {
 			row.ComparablePrice = &comparable.Float64
+		}
+		if price.Valid {
+			row.Price = &price.Float64
 		}
 		if fxDate.Valid {
 			row.FXDate = &fxDate.Time

@@ -68,7 +68,7 @@
             {{ $insight := index $.insights .ID }}
             <li class="ai-folded-row" data-ai-folded-id="{{ .ID }}">
                 <a href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a> <span class="ai-muted">— {{ .Feed.Title }}</span>
-                {{ with $insight }}{{ with .Deal }}<span class="ai-muted">· {{ aiMoney .Price.Amount .Price.Currency }}</span>{{ end }}{{ end }}
+                {{ with $insight }}{{ with .Deal }}{{ if not .Unstructured }}<span class="ai-muted">· {{ aiMoney .Price.Amount .Price.Currency }}</span>{{ end }}{{ end }}{{ end }}
             </li>
             {{ end }}
         </ul>

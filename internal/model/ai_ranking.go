@@ -41,7 +41,7 @@ func DefaultAISettings(userID int64) *AISettings {
 		WeakNegativeWeight:    0.3,
 		DecayHalfLifeDays:     60,
 		DailyExplorationLimit: 5,
-		DedupThreshold:        0.88,
+		DedupThreshold:        0.85,
 		DedupWindowHours:      48,
 		BaseCurrency:          "USD",
 		PushChannels:          []string{},
@@ -96,6 +96,7 @@ type AIClusterMember struct {
 
 // AIDealInsight is the deal card shown for a deal article.
 type AIDealInsight struct {
+	Unstructured     bool
 	CategoryKey      string
 	CategoryName     string
 	Fields           []AIDealField

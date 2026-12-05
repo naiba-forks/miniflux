@@ -81,6 +81,9 @@ func (s *Storage) UpdateAISettings(settings *model.AISettings) error {
 
 // AIDealObservationRow is a normalized deal stored with an analysis.
 type AIDealObservationRow struct {
+	// Unstructured marks a deal without extracted fields: price and
+	// comparable price are stored as NULL.
+	Unstructured       bool
 	Observation        *airanking.DealObservation
 	ComparableInBase   *float64
 	ComparableCurrency string
@@ -147,6 +150,16 @@ func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAna
 			return fmt.Errorf("store: unable to clear deal observation: %v", err)
 		}
 	} else {
+		// pq encodes a nil slice as NULL; a deal that matched no watch must
+		// be stored as an empty array (the column is NOT NULL).
+		matchedWatchIDs := deal.MatchedWatchIDs
+		if matchedWatchIDs == nil {
+			matchedWatchIDs = []int64{}
+		}
+		var price *float64
+		if !deal.Unstructured {
+			price = &deal.Observation.Price.Amount
+		}
 		fieldsJSON, err := json.Marshal(deal.Observation.Fields)
 		if err != nil {
 			return fmt.Errorf("store: unable to encode deal fields: %v", err)
@@ -161,8 +174,8 @@ func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAna
 				comparable_price=EXCLUDED.comparable_price, comparable_currency=EXCLUDED.comparable_currency,
 				fx_date=EXCLUDED.fx_date, expires_at=EXCLUDED.expires_at, matched_watch_ids=EXCLUDED.matched_watch_ids
 		`, entry.ID, entry.UserID, deal.Observation.CategoryKey, deal.Observation.CategoryVersion, fieldsJSON,
-			deal.Observation.GroupKey, deal.Observation.DealKey, deal.Observation.Price.Amount, deal.Observation.Price.Currency,
-			deal.ComparableInBase, deal.ComparableCurrency, deal.FXDate, deal.Observation.ExpiresAt, pq.Array(deal.MatchedWatchIDs)); err != nil {
+			deal.Observation.GroupKey, deal.Observation.DealKey, price, deal.Observation.Price.Currency,
+			deal.ComparableInBase, deal.ComparableCurrency, deal.FXDate, deal.Observation.ExpiresAt, pq.Array(matchedWatchIDs)); err != nil {
 			return fmt.Errorf("store: unable to save deal observation: %v", err)
 		}
 	}
