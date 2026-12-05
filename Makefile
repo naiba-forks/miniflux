@@ -121,6 +121,8 @@ integration-test:
 	TEST_DATABASE_URL=$(DB_URL) go test -v -count=1 ./internal/api
 	TEST_DATABASE_URL=$(DB_URL) go test -v -count=1 ./internal/googlereader
 	TEST_DATABASE_URL=$(DB_URL) go test -v -count=1 ./internal/fever
+	TEST_DATABASE_URL=$(DB_URL) go test -v -count=1 ./internal/integration
+	TEST_DATABASE_URL=$(DB_URL) go test -v -count=1 ./internal/ui
 
 clean-integration-test:
 	@ psql -U postgres -c 'drop database if exists miniflux_test;'
