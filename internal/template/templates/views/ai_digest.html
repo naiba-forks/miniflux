@@ -126,6 +126,7 @@
     {{ if .failedEntries }}
     <details class="ai-folded-section ai-failed-section" open>
         <summary>{{ plural "ai.failed_count" .failedTotal .failedTotal }}</summary>
+        <p class="ai-muted">{{ t "ai.failed_hint" }}</p>
         <ul class="ai-folded-list">
             {{ range .failedEntries }}
             <li data-ai-failed-id="{{ .ID }}">

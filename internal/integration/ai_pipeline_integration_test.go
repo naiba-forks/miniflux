@@ -4,6 +4,7 @@
 package integration_test
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -230,5 +231,36 @@ func TestAIClusterSplitDetachesEntry(t *testing.T) {
 	split, err := f.Store.SplitClusterIDs(f.User.ID, f.ID("Story A copy"))
 	if err != nil || !split[clusterID] {
 		t.Fatalf("the split must remember the cluster so reprocessing never rejoins it: %v %v", split, err)
+	}
+}
+
+// A failed entry stays unread and is retried automatically after a while,
+// so one network outage does not leave it stuck as "failed" forever.
+func TestAIFailedEntriesAreRetriedLater(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	broken := f.ID("Broken article")
+	for i := 0; i < 2; i++ {
+		if _, err := f.Store.RecordEntryAISummaryFailure(f.User.ID, broken, fmt.Errorf("upstream timeout")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed, err := f.Store.NewEntryQueryBuilder(f.User.ID).WithAIFailed().GetEntryIDs()
+	if err != nil || len(failed) != 1 || failed[0] != broken {
+		t.Fatalf("test setup: the entry must have reached the retry limit, got %v (%v)", failed, err)
+	}
+
+	if reset, err := f.Store.ResetStaleAIFailures(f.User.ID, time.Now().Add(-time.Hour)); err != nil || reset != 0 {
+		t.Fatalf("a recent failure must not be retried yet: reset=%d err=%v", reset, err)
+	}
+	if reset, err := f.Store.ResetStaleAIFailures(f.User.ID, time.Now().Add(time.Minute)); err != nil || reset != 1 {
+		t.Fatalf("an old failure must be reset for retry: reset=%d err=%v", reset, err)
+	}
+	pending, err := f.Store.NewEntryQueryBuilder(f.User.ID).WithStatuses(model.EntryStatusUnread).WithoutAISummary().GetEntryIDs()
+	if err != nil || len(pending) != 1 || pending[0] != broken {
+		t.Fatalf("the reset entry must be pending again, got %v (%v)", pending, err)
+	}
+	failures, _ := f.Store.EntryAIFailures(f.User.ID, []int64{broken})
+	if failures[broken] == "" {
+		t.Fatal("the last error is kept for diagnosis")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -183,8 +184,14 @@ func TestAIMarkPageReadRecordsOnlyVisibleEntriesAsSeen(t *testing.T) {
 		t.Fatalf("status update failed: %d %s", status, body)
 	}
 	read, err := fixture.Store.NewEntryQueryBuilder(fixture.User.ID).WithEntryIDs(visible, folded, failed).WithStatuses(model.EntryStatusRead).GetEntryIDs()
-	if err != nil || len(read) != 3 {
-		t.Fatalf("all three entries must be marked read, got %v (%v)", read, err)
+	if err != nil || len(read) != 2 || slices.Contains(read, failed) {
+		t.Fatalf("visible and folded entries are marked read, got %v (%v)", read, err)
+	}
+	// An entry whose AI processing failed was never judged: marking the
+	// page as read must not hide it, even if a client sends its ID.
+	unread, err := fixture.Store.NewEntryQueryBuilder(fixture.User.ID).WithEntryIDs(failed).WithStatuses(model.EntryStatusUnread).GetEntryIDs()
+	if err != nil || len(unread) != 1 {
+		t.Fatalf("the failed entry must stay unread, got %v (%v)", unread, err)
 	}
 	events, err := fixture.Store.AIFeedbackEvents(fixture.User.ID, time.Now().Add(-time.Hour))
 	if err != nil {

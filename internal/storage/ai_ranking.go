@@ -690,3 +690,19 @@ func (s *Storage) EntryAIFailures(userID int64, entryIDs []int64) (map[int64]str
 	}
 	return result, rows.Err()
 }
+
+// ResetStaleAIFailures makes unread entries that hit the retry limit before
+// the cutoff eligible again. Without this, a single outage left entries
+// stuck in the failed section until a manual backfill. The last error is
+// kept for diagnosis.
+func (s *Storage) ResetStaleAIFailures(userID int64, before time.Time) (int64, error) {
+	result, err := s.db.Exec(`
+		UPDATE entries SET ai_failure_count=0
+		WHERE user_id=$1 AND status='unread' AND ai_failure_count >= $2 AND ai_last_attempted_at < $3
+		  AND NOT EXISTS (SELECT 1 FROM entry_ai_analysis a WHERE a.entry_id=entries.id)
+	`, userID, model.MaxAISummaryFailures, before)
+	if err != nil {
+		return 0, fmt.Errorf("store: unable to reset stale AI failures: %v", err)
+	}
+	return result.RowsAffected()
+}

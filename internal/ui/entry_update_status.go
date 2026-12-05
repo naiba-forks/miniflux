@@ -35,6 +35,15 @@ func (h *handler) updateEntriesStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID := request.UserID(r)
+	if payload.AISeen != nil && entriesStatusUpdateRequest.Status == model.EntryStatusRead {
+		// Entries whose AI processing failed were never judged: "mark page
+		// as read" must not hide them (they would be silently missed).
+		entriesStatusUpdateRequest.EntryIDs = withoutEntryIDs(entriesStatusUpdateRequest.EntryIDs, payload.AISeen.FailedEntryIDs)
+		if len(entriesStatusUpdateRequest.EntryIDs) == 0 {
+			response.JSON(w, r, 0)
+			return
+		}
+	}
 	count, err := h.store.SetEntriesStatusAndCountVisible(userID, entriesStatusUpdateRequest.EntryIDs, entriesStatusUpdateRequest.Status)
 	if err != nil {
 		response.JSONServerError(w, r, err)
@@ -48,6 +57,23 @@ func (h *handler) updateEntriesStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.JSON(w, r, count)
+}
+
+func withoutEntryIDs(entryIDs, excluded []int64) []int64 {
+	if len(excluded) == 0 {
+		return entryIDs
+	}
+	skip := make(map[int64]bool, len(excluded))
+	for _, id := range excluded {
+		skip[id] = true
+	}
+	result := make([]int64, 0, len(entryIDs))
+	for _, id := range entryIDs {
+		if !skip[id] {
+			result = append(result, id)
+		}
+	}
+	return result
 }
 
 // aiVisibleEntryIDs removes folded, failed and cluster duplicate entries

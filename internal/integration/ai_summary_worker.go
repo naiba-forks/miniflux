@@ -18,6 +18,11 @@ const (
 	// aiWorkerBatchSize is the number of entries processed per user per cycle.
 	// Smaller than backfill's 50 to spread API load evenly over time.
 	aiWorkerBatchSize = 10
+
+	// aiFailedRetryAfter is how long an entry stays in the failed section
+	// before it is retried automatically (it is never marked read for the
+	// user, so it must eventually be processed).
+	aiFailedRetryAfter = 6 * time.Hour
 )
 
 // StartAISummaryWorker starts a background goroutine that continuously
@@ -143,6 +148,9 @@ func runPeriodicAIJobs(store *storage.Storage, user *model.User, integration *mo
 		slog.Warn("AI ranking: nightly retraining failed", slog.Int64("user_id", user.ID), slog.Any("error", err))
 	}
 	RetryAIPushDeliveries(store, user, now)
+	if _, err := store.ResetStaleAIFailures(user.ID, now.Add(-aiFailedRetryAfter)); err != nil {
+		slog.Warn("AI ranking: unable to schedule failed entries for retry", slog.Int64("user_id", user.ID), slog.Any("error", err))
+	}
 	if err := autoReadFoldedEntries(store, user.ID, now); err != nil {
 		slog.Warn("AI ranking: auto-read of folded entries failed", slog.Int64("user_id", user.ID), slog.Any("error", err))
 	}

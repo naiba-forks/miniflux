@@ -906,5 +906,6 @@
     "ai.deal_value.three_years": "三年付",
     "ai.deal_value.once": "一次性",
     "ai.deal_unstructured": "未能提取价格",
-    "ai.deal_category_unknown": "优惠"
+    "ai.deal_category_unknown": "优惠",
+    "ai.failed_hint": "整页标为已读时这些文章不会被标为已读，每 6 小时自动重试一次。"
 }

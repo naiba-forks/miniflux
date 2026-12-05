@@ -592,7 +592,9 @@ function markPageAsReadAction() {
     const entryIDs = items.map((element) => parseInt(element.dataset.id, 10));
     const aiSeen = buildAISeenContext(items);
     if (aiSeen) {
-        entryIDs.push(...aiSeen.folded_entry_ids, ...aiSeen.failed_entry_ids, ...aiSeen.cluster_member_ids);
+        // Failed entries are deliberately not marked read: AI never
+        // processed them, so they stay unread until the user reads them.
+        entryIDs.push(...aiSeen.folded_entry_ids, ...aiSeen.cluster_member_ids);
     }
 
     // Batch DOM writes after all reads
