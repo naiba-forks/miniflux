@@ -46,7 +46,10 @@ func buildAnalysisPrompt(input AnalysisInput) string {
 	langName := languageName(input.Language, "the same language as the article")
 	var b strings.Builder
 	b.WriteString("You analyze one article for a personal feed reader. Describe it with the fields below. ")
-	b.WriteString("Judge each field independently from the article itself; do not let the topic category decide quality.\n\n")
+	b.WriteString("Judge each field independently from the article itself; do not let the topic category decide quality. ")
+	// Feeds that only carry a title and an excerpt made strong essays look
+	// like empty posts and get folded.
+	b.WriteString("If the input is only a title, a link or a short excerpt (the full text is elsewhere), do not treat the missing body as low information or low originality: judge from what the title and excerpt indicate, and keep reject_likelihood moderate unless the title itself is clearly unwanted.\n\n")
 	b.WriteString("Fields (write \"reason\" before deciding the numbers):\n")
 	b.WriteString("- reason: one sentence explaining your judgments, in " + langName + ".\n")
 	b.WriteString("- summary: in " + langName + ". Length adapts to value: one sentence for thin or routine items; 2-3 sentences for substantial ones. ")

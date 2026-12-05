@@ -130,7 +130,7 @@ func loadAIRankingState(store *storage.Storage, userID int64, settings *model.AI
 	}
 	feedbackEvents := make([]airanking.FeedbackEvent, 0, len(events))
 	for _, event := range events {
-		feedbackEvents = append(feedbackEvents, airanking.FeedbackEvent{EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt})
+		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
 	}
 	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
 	entryIDs := make([]int64, 0, len(labels))
@@ -157,6 +157,13 @@ func loadAIRankingState(store *storage.Storage, userID int64, settings *model.AI
 		state.model = airanking.NewColdStartModel()
 	}
 	return state, nil
+}
+
+// toFeedbackEvent converts a stored event for training, keeping whether
+// the entry was folded when the event happened.
+func toFeedbackEvent(event model.AIFeedbackEvent) airanking.FeedbackEvent {
+	folded, _ := event.Context["folded"].(bool)
+	return airanking.FeedbackEvent{EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt, Folded: folded}
 }
 
 func entryFactsFromRow(row *storage.AIEntryTrainingRow) airanking.EntryFacts {

@@ -69,7 +69,7 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	}
 	feedbackEvents := make([]airanking.FeedbackEvent, 0, len(events))
 	for _, event := range events {
-		feedbackEvents = append(feedbackEvents, airanking.FeedbackEvent{EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt})
+		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
 	}
 	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
 	entryFeeds, err := store.AIEntryFeeds(userID, entryIDs)
@@ -163,7 +163,7 @@ func GenerateAIInterestProfile(store *storage.Storage, user *model.User, userInt
 	}
 	feedbackEvents := make([]airanking.FeedbackEvent, 0, len(events))
 	for _, event := range events {
-		feedbackEvents = append(feedbackEvents, airanking.FeedbackEvent{EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt})
+		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
 	}
 	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
 	if len(labels) < aiProfileMinLabels && !force {

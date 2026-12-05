@@ -288,3 +288,29 @@ func TestQuestionContentTypeAndReason(t *testing.T) {
 		t.Fatal("models stored before the new feature must still load")
 	}
 }
+
+// Marking a page read after expanding the folded section is not a judgment
+// of the folded entries (users skim them): it must not become an
+// "accepted" label, or folded junk would teach the model not to fold.
+func TestSeenFoldedEntriesAreNotLabels(t *testing.T) {
+	now := time.Now()
+	labels := BuildLabels([]FeedbackEvent{
+		{EntryID: 1, Type: EventSeenMarkedRead, Folded: true, CreatedAt: now},
+		{EntryID: 2, Type: EventSeenMarkedRead, CreatedAt: now},
+		{EntryID: 3, Type: EventSeenMarkedRead, Folded: true, CreatedAt: now},
+		{EntryID: 3, Type: EventUnfoldCorrection, Folded: true, CreatedAt: now.Add(time.Second)},
+	}, 0.3)
+	got := map[int64]Label{}
+	for _, label := range labels {
+		got[label.EntryID] = label
+	}
+	if _, ok := got[1]; ok {
+		t.Fatal("a folded entry marked read with the page must not be a label")
+	}
+	if got[2].Weight != 0.3 {
+		t.Fatalf("visible entries stay weak negatives, got %+v", got[2])
+	}
+	if got[3].Y != 0 || got[3].Weight != 1 {
+		t.Fatalf("an explicit 'should not be folded' is still a strong negative, got %+v", got[3])
+	}
+}

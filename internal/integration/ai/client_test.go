@@ -81,7 +81,7 @@ func TestAnalysisPromptIncludesProfileExamplesAndCategories(t *testing.T) {
 		Examples:        []AnalysisExample{{Title: "Phone sale", Rejected: true, Reason: "promotional"}, {Title: "Go release", Rejected: false}, {Title: "Which rod to buy?", Rejected: true, Reason: "unanswered_question"}},
 		DealCategories:  airanking.BuiltinDealCategories(),
 	})
-	for _, expected := range []string{"Simplified Chinese", "不想看手机促销", "REJECTED (advertorial): Phone sale", "REJECTED (a question without good answers): Which rod to buy?", "ACCEPTED: Go release", "renewal_price", "billing_cycle", `"question" = a forum post asking`} {
+	for _, expected := range []string{"Simplified Chinese", "不想看手机促销", "REJECTED (advertorial): Phone sale", "REJECTED (a question without good answers): Which rod to buy?", "ACCEPTED: Go release", "renewal_price", "billing_cycle", `"question" = a forum post asking`, "do not treat the missing body as low information"} {
 		if !strings.Contains(prompt, expected) {
 			t.Errorf("prompt is missing %q", expected)
 		}

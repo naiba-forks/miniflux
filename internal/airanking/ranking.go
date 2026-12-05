@@ -108,6 +108,9 @@ type FeedbackEvent struct {
 	Type      string
 	Reason    string
 	CreatedAt time.Time
+	// Folded is true when the entry was in the folded section when the
+	// event happened (recorded by the web UI).
+	Folded bool
 }
 
 // Label is the training label derived from all events of an article.
@@ -156,7 +159,12 @@ func BuildLabels(events []FeedbackEvent, weakNegativeWeight float64) []Label {
 		case EventOpened, EventStarred, EventUnfoldCorrection:
 			s.strongNegative, s.strongTime = true, event.CreatedAt
 		case EventSeenMarkedRead:
-			s.seen, s.seenTime = true, event.CreatedAt
+			// Folded entries marked read with the page were skimmed at
+			// best; treating them as "accepted" taught the model to stop
+			// folding junk. Only explicit feedback counts for them.
+			if !event.Folded {
+				s.seen, s.seenTime = true, event.CreatedAt
+			}
 		}
 	}
 
