@@ -259,3 +259,32 @@ func TestAnalysisNormalize(t *testing.T) {
 		t.Fatal("legacy score mapping")
 	}
 }
+
+// Forum questions are their own content type and feature, so feedback
+// such as "question without good answers" can be learned separately.
+func TestQuestionContentTypeAndReason(t *testing.T) {
+	a := &Analysis{Summary: "s", ContentType: "Question"}
+	if err := a.Normalize(); err != nil || a.ContentType != ContentTypeQuestion {
+		t.Fatalf("question must be a valid content type: %v %q", err, a.ContentType)
+	}
+	x := BuildFeatures(FeatureInput{Analysis: a, GlobalRejectRate: 0.2, ContentLength: 500})
+	found := false
+	for i, name := range FeatureNames {
+		if name == "type_question" {
+			found = x[i] == 1
+		}
+	}
+	if !found {
+		t.Fatal("type_question feature must be set for questions")
+	}
+	if !IsValidReason(EventThumbDown, "unanswered_question") {
+		t.Fatal("unanswered_question must be a valid thumb-down reason")
+	}
+	stored := &Model{Version: 2, Names: FeatureNames[:len(FeatureNames)-1], Mean: make([]float64, len(FeatureNames)-1), Precision: make([]float64, len(FeatureNames)-1)}
+	for i := range stored.Precision {
+		stored.Precision[i] = 2
+	}
+	if aligned := stored.AlignToCurrentSchema(); len(aligned.Mean) != len(FeatureNames) {
+		t.Fatal("models stored before the new feature must still load")
+	}
+}

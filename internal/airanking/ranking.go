@@ -68,7 +68,7 @@ const (
 )
 
 // Thumb-down reasons for regular articles.
-var ThumbDownReasons = []string{"clickbait", "poor_writing", "duplicate", "promotional", "not_interested"}
+var ThumbDownReasons = []string{"clickbait", "poor_writing", "duplicate", "promotional", "not_interested", "unanswered_question"}
 
 // Thumb-down reasons for deals; they only affect the deal channel.
 var DealFeedbackReasons = []string{"not_worth", "not_needed", "duplicate"}

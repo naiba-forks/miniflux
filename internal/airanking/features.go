@@ -9,7 +9,7 @@ import (
 
 // FeatureSchemaVersion changes whenever FeatureNames or their encoding
 // changes. Stored models with another schema are remapped by name.
-const FeatureSchemaVersion = 1
+const FeatureSchemaVersion = 2
 
 // FeatureNames is the ordered list of model inputs. Raw embeddings are not
 // fed to the model: a few hundred labels cannot fit hundreds of weights.
@@ -38,6 +38,8 @@ var FeatureNames = []string{
 	"cluster_size",
 	"length_short",
 	"length_long",
+	// Added in schema 2; stored models without it get the prior.
+	"type_question",
 }
 
 // Beta prior strength used to shrink per-feed and per-topic reject rates
@@ -135,6 +137,9 @@ func BuildFeatures(input FeatureInput) []float64 {
 	}
 	if input.ContentLength > 3000 {
 		x[23] = 1
+	}
+	if a.ContentType == ContentTypeQuestion {
+		x[24] = 1
 	}
 	return x
 }

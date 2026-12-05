@@ -31,11 +31,12 @@ type AnalysisInput struct {
 
 // thumbDownReasonLabels describes stored reasons to the model.
 var thumbDownReasonLabels = map[string]string{
-	"clickbait":      "clickbait title",
-	"poor_writing":   "poorly written",
-	"duplicate":      "duplicate of other coverage",
-	"promotional":    "advertorial",
-	"not_interested": "not interested in the topic",
+	"clickbait":           "clickbait title",
+	"poor_writing":        "poorly written",
+	"duplicate":           "duplicate of other coverage",
+	"promotional":         "advertorial",
+	"not_interested":      "not interested in the topic",
+	"unanswered_question": "a question without good answers",
 }
 
 // buildAnalysisPrompt constructs the system prompt. The model describes the
@@ -51,8 +52,9 @@ func buildAnalysisPrompt(input AnalysisInput) string {
 	b.WriteString("- summary: in " + langName + ". Length adapts to value: one sentence for thin or routine items; 2-3 sentences for substantial ones. ")
 	b.WriteString("For news state key facts and impact; for reviews key specs and verdict; for tutorials what is taught; for deals the offer, price and conditions.\n")
 	b.WriteString("- key_points: up to 4 short points in " + langName + " only when the article has substantial, non-obvious information; otherwise [].\n")
-	b.WriteString("- content_type: one of news, tutorial, review, opinion, deal, promotion, other. ")
-	b.WriteString("\"deal\" = explicit price, discount, coupon or time limit for something purchasable. \"promotion\" = marketing or advertorial without a concrete offer.\n")
+	b.WriteString("- content_type: one of news, tutorial, review, opinion, deal, promotion, question, other. ")
+	b.WriteString("\"deal\" = explicit price, discount, coupon or time limit for something purchasable. \"promotion\" = marketing or advertorial without a concrete offer. ")
+	b.WriteString("\"question\" = a forum post asking for help, advice or recommendations (judge it by the question itself; answers may come later).\n")
 	b.WriteString("- topics: 1-3 short lowercase English topic labels (e.g. \"ai\", \"vps\", \"smartphones\").\n")
 	b.WriteString("- clickbait (0-3): 0 title matches content; 1 slightly exaggerated; 2 misleading or withholding the point; 3 bait with little behind it.\n")
 	b.WriteString("- info_density (0-3): 0 almost no facts; 1 little new information; 2 useful concrete information; 3 dense, specific, data-rich.\n")

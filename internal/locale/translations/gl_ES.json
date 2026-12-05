@@ -934,5 +934,7 @@
     "ai.deal_value.once": "one-time",
     "ai.deal_unstructured": "Price not extracted",
     "ai.deal_category_unknown": "Deal",
-    "ai.failed_hint": "These stay unread when you mark the page as read and are retried automatically every 6 hours."
+    "ai.failed_hint": "These stay unread when you mark the page as read and are retried automatically every 6 hours.",
+    "ai.reason.unanswered_question": "Question without good answers",
+    "ai.feature.type_question": "Forum question"
 }

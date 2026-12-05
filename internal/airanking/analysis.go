@@ -30,12 +30,13 @@ const (
 	ContentTypeOpinion   = "opinion"
 	ContentTypeDeal      = "deal"
 	ContentTypePromotion = "promotion"
+	ContentTypeQuestion  = "question"
 	ContentTypeOther     = "other"
 )
 
 var validContentTypes = map[string]bool{
 	ContentTypeNews: true, ContentTypeTutorial: true, ContentTypeReview: true, ContentTypeOpinion: true,
-	ContentTypeDeal: true, ContentTypePromotion: true, ContentTypeOther: true,
+	ContentTypeDeal: true, ContentTypePromotion: true, ContentTypeQuestion: true, ContentTypeOther: true,
 }
 
 // Analysis is the structured output of the LLM for one article.
