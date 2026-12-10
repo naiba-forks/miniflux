@@ -4,6 +4,8 @@ on:
   workflow_run:
     workflows: ["Test"]
     types: [completed]
+    # Only tag runs can release; other Test runs would start a skipped run.
+    branches: ["v*"]
 
 permissions:
   contents: write
