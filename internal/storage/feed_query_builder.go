@@ -193,7 +193,9 @@ func (f *feedQueryBuilder) GetFeeds() (model.Feeds, error) {
 			f.ws_description_selector,
 			f.ws_next_page_selector,
 			f.ws_max_items,
-			f.use_js_render
+			f.use_js_render,
+			f.gotify_enabled,
+			f.gotify_token
 		FROM
 			feeds f
 		LEFT JOIN
@@ -285,6 +287,8 @@ func (f *feedQueryBuilder) GetFeeds() (model.Feeds, error) {
 			&feed.WebScraperNextPageSelector,
 			&feed.WebScraperMaxItems,
 			&feed.UseJSRender,
+			&feed.GotifyEnabled,
+			&feed.GotifyToken,
 		)
 		if err != nil {
 			return nil, fmt.Errorf(`store: unable to fetch feeds row: %w`, err)

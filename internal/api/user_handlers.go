@@ -4,7 +4,6 @@
 package api // import "miniflux.app/v2/internal/api"
 
 import (
-	json_parser "encoding/json"
 	"errors"
 	"net/http"
 
@@ -36,8 +35,7 @@ func (h *handler) createUserHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var userCreationRequest model.UserCreationRequest
-	if err := json_parser.NewDecoder(r.Body).Decode(&userCreationRequest); err != nil {
-		response.JSONBadRequest(w, r, err)
+	if !decodeJSONBody(w, r, &userCreationRequest) {
 		return
 	}
 
@@ -63,8 +61,7 @@ func (h *handler) updateUserHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var userModificationRequest model.UserModificationRequest
-	if err := json_parser.NewDecoder(r.Body).Decode(&userModificationRequest); err != nil {
-		response.JSONBadRequest(w, r, err)
+	if !decodeJSONBody(w, r, &userModificationRequest) {
 		return
 	}
 
@@ -91,7 +88,7 @@ func (h *handler) updateUserHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if validationErr := validator.ValidateUserModification(h.store, originalUser.ID, &userModificationRequest); validationErr != nil {
+	if validationErr := validator.ValidateUserModification(h.store, originalUser, &userModificationRequest); validationErr != nil {
 		response.JSONBadRequest(w, r, validationErr.Error())
 		return
 	}
@@ -100,6 +97,14 @@ func (h *handler) updateUserHandler(w http.ResponseWriter, r *http.Request) {
 	if err = h.store.UpdateUser(originalUser); err != nil {
 		response.JSONServerError(w, r, err)
 		return
+	}
+
+	// Write the admin flag only when the request sets it, so other updates cannot revert a role change.
+	if userModificationRequest.IsAdmin != nil {
+		if err := h.store.SetUserAdmin(originalUser.ID, *userModificationRequest.IsAdmin); err != nil {
+			response.JSONServerError(w, r, err)
+			return
+		}
 	}
 
 	if userModificationRequest.Password != nil {

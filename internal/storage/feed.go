@@ -405,9 +405,11 @@ func (s *Storage) UpdateFeed(feed *model.Feed) (err error) {
 			ws_next_page_selector=$45,
 			ws_max_items=$46,
 			use_js_render=$47,
-			language=$48
+			language=$48,
+			gotify_enabled=$49,
+			gotify_token=$50
 		WHERE
-			id=$49 AND user_id=$50
+			id=$51 AND user_id=$52
 	`
 	_, err = s.db.Exec(query,
 		feed.FeedURL,
@@ -458,6 +460,8 @@ func (s *Storage) UpdateFeed(feed *model.Feed) (err error) {
 		feed.WebScraperMaxItems,
 		feed.UseJSRender,
 		feed.Language,
+		feed.GotifyEnabled,
+		feed.GotifyToken,
 		feed.ID,
 		feed.UserID,
 	)

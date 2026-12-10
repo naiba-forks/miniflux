@@ -61,18 +61,20 @@ type Feed struct {
 	WebhookURL                  string    `json:"webhook_url"`
 	NtfyPriority                int       `json:"ntfy_priority"`
 	NtfyTopic                   string    `json:"ntfy_topic"`
+	GotifyEnabled               bool      `json:"gotify_enabled"`
+	GotifyToken                 string    `json:"gotify_token"`
 	PushoverPriority            int       `json:"pushover_priority"`
 	ProxyURL                    string    `json:"proxy_url"`
 
 	// Web scraper fields for feeds with FeedSourceType="web_scraper".
-	FeedSourceType         string `json:"feed_source_type"`
-	WebScraperItemSelector string `json:"ws_item_selector"`
-	WebScraperTitleSelector string `json:"ws_title_selector"`
-	WebScraperLinkSelector string `json:"ws_link_selector"`
-	WebScraperDescSelector string `json:"ws_description_selector"`
+	FeedSourceType             string `json:"feed_source_type"`
+	WebScraperItemSelector     string `json:"ws_item_selector"`
+	WebScraperTitleSelector    string `json:"ws_title_selector"`
+	WebScraperLinkSelector     string `json:"ws_link_selector"`
+	WebScraperDescSelector     string `json:"ws_description_selector"`
 	WebScraperNextPageSelector string `json:"ws_next_page_selector"`
-	WebScraperMaxItems     int    `json:"ws_max_items"`
-	UseJSRender            bool   `json:"use_js_render"`
+	WebScraperMaxItems         int    `json:"ws_max_items"`
+	UseJSRender                bool   `json:"use_js_render"`
 
 	// Non-persisted attributes
 	Category *Category `json:"category,omitempty"`

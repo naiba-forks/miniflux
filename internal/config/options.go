@@ -372,6 +372,12 @@ func NewConfigOptions() *configOptions {
 				rawValue:  "",
 				valueType: urlType,
 			},
+			"MEDIA_PROXY_HTTP_CLIENT_PROXY": {
+				parsedURLValue: nil,
+				rawValue:       "",
+				valueType:      urlType,
+				secret:         true,
+			},
 			"MEDIA_PROXY_HTTP_CLIENT_TIMEOUT": {
 				parsedDuration: 120 * time.Second,
 				rawValue:       "120",
@@ -810,7 +816,7 @@ func (c *configOptions) HasMaintenanceMode() bool {
 }
 
 func (c *configOptions) HasMetricsCollector() bool {
-	return c.options["METRICS_COLLECTOR"].parsedBoolValue
+	return metricsSupported && c.MetricsCollector()
 }
 
 func (c *configOptions) HasSchedulerService() bool {
@@ -921,6 +927,10 @@ func (c *configOptions) MaintenanceMode() bool {
 
 func (c *configOptions) MediaCustomProxyURL() *url.URL {
 	return c.options["MEDIA_PROXY_CUSTOM_URL"].parsedURLValue
+}
+
+func (c *configOptions) MediaProxyHTTPClientProxyURL() *url.URL {
+	return c.options["MEDIA_PROXY_HTTP_CLIENT_PROXY"].parsedURLValue
 }
 
 func (c *configOptions) MediaProxyHTTPClientTimeout() time.Duration {

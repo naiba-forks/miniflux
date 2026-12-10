@@ -871,8 +871,17 @@ func TestMetricsCollectorOptionParsing(t *testing.T) {
 		t.Fatal("Expected METRICS_COLLECTOR to be enabled")
 	}
 
-	if !configParser.options.HasMetricsCollector() {
-		t.Fatal("Expected HAS_METRICS_COLLECTOR to be enabled")
+	if configParser.options.HasMetricsCollector() != metricsSupported {
+		t.Fatal("Expected HAS_METRICS_COLLECTOR to reflect build-time Prometheus support")
+	}
+
+	err := configParser.options.Validate()
+	if metricsSupported {
+		if err != nil {
+			t.Fatalf("Unexpected validation error: %v", err)
+		}
+	} else if err == nil {
+		t.Fatal("Expected validation error when enabling metrics without Prometheus support")
 	}
 
 	if err := configParser.parseLines([]string{"METRICS_COLLECTOR=0"}); err != nil {
@@ -885,6 +894,9 @@ func TestMetricsCollectorOptionParsing(t *testing.T) {
 
 	if configParser.options.HasMetricsCollector() {
 		t.Fatal("Expected HAS_METRICS_COLLECTOR to be disabled")
+	}
+	if err := configParser.options.Validate(); err != nil {
+		t.Fatalf("Unexpected validation error with metrics disabled: %v", err)
 	}
 }
 
@@ -1607,6 +1619,27 @@ func TestMediaCustomProxyURLOptionParsing(t *testing.T) {
 	proxyURL := configParser.options.MediaCustomProxyURL()
 	if proxyURL == nil || proxyURL.String() != "https://proxy.example.com" {
 		t.Fatalf("Expected MEDIA_PROXY_CUSTOM_URL to be 'https://proxy.example.com'")
+	}
+}
+
+func TestMediaProxyHTTPClientProxyOptionParsing(t *testing.T) {
+	configParser := NewConfigParser()
+
+	if configParser.options.MediaProxyHTTPClientProxyURL() != nil {
+		t.Fatal("Expected MEDIA_PROXY_HTTP_CLIENT_PROXY to be nil by default")
+	}
+
+	if err := configParser.parseLines([]string{"MEDIA_PROXY_HTTP_CLIENT_PROXY=http://proxy.example.com:8080"}); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	proxyURL := configParser.options.MediaProxyHTTPClientProxyURL()
+	if proxyURL == nil || proxyURL.String() != "http://proxy.example.com:8080" {
+		t.Fatal("Expected MEDIA_PROXY_HTTP_CLIENT_PROXY to be 'http://proxy.example.com:8080'")
+	}
+
+	if configParser.options.HTTPClientProxyURL() != nil {
+		t.Fatal("Expected HTTP_CLIENT_PROXY to stay unset")
 	}
 }
 

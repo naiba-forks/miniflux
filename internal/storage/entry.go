@@ -672,7 +672,7 @@ func (s *Storage) ToggleStarred(userID int64, entryID int64) error {
 	}
 
 	if count == 0 {
-		return errors.New(`store: nothing has been updated`)
+		return ErrEntryNotFound
 	}
 
 	return nil
