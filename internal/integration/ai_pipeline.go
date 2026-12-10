@@ -29,7 +29,6 @@ type aiEntryProcessor struct {
 	language         string
 	settings         *model.AISettings
 	llm              *ai.Client
-	llmModel         string
 	embedder         *ai.EmbeddingClient
 	ranking          *airanking.Model
 	stats            *airanking.RankingStats
@@ -61,7 +60,6 @@ func newAIEntryProcessor(store *storage.Storage, userIntegrations *model.Integra
 		language: language,
 		settings: settings,
 		llm:      ai.NewClient(userIntegrations.AIProviderURL, userIntegrations.AIAPIKey, userIntegrations.AIModel),
-		llmModel: userIntegrations.AIModel,
 		unfreeze: unfreeze,
 	}
 	if settings.EmbeddingEnabled() {
@@ -188,7 +186,7 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 	}
 	_, examples := p.stats.FeatureInputFor(fact)
 
-	analysis, err := p.llm.AnalyzeEntry(ai.AnalysisInput{
+	analysis, llmModel, err := p.llm.AnalyzeEntry(ai.AnalysisInput{
 		Title:           entry.Title,
 		Content:         entry.Content,
 		Language:        p.language,
@@ -231,7 +229,7 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 		EntryID:        entry.ID,
 		UserID:         p.userID,
 		Analysis:       *analysis,
-		LLMModel:       p.llmModel,
+		LLMModel:       llmModel,
 		Embedding:      vector,
 		EmbeddingModel: p.settings.EmbeddingModel,
 		ClusterID:      clusterID,

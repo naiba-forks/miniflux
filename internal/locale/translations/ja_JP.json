@@ -277,6 +277,7 @@
     "form.integration.ai_status_failed": "Failed",
     "form.integration.ai_status_stopped": "Stopped",
     "form.integration.ai_model": "Model",
+    "form.integration.ai_model_help": "Separate several models with commas. When a model fails, the next one is used.",
     "form.integration.ai_provider_url": "OpenAI-compatible API URL",
     "form.integration.apprise_activate": "エントリを Apprise に送信",
     "form.integration.apprise_services_url": "Apprise サービス URL のカンマ区切りリスト",

@@ -195,3 +195,152 @@ func TestEmbeddingClientRejectsUnorderedSimilarity(t *testing.T) {
 		t.Fatal("identical vectors for unrelated sentences must fail the connection test")
 	}
 }
+
+// modelReplyServer answers each model with the reply registered for it and
+// records the order in which models were asked.
+func modelReplyServer(t *testing.T, replies map[string]func(w http.ResponseWriter)) (*httptest.Server, *[]string) {
+	t.Helper()
+	var requestedModels []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request chatCompletionRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatalf("unable to decode request: %v", err)
+		}
+		requestedModels = append(requestedModels, request.Model)
+		reply, ok := replies[request.Model]
+		if !ok {
+			t.Fatalf("unexpected model %q", request.Model)
+		}
+		reply(w)
+	}))
+	t.Cleanup(server.Close)
+	return server, &requestedModels
+}
+
+func replyWithContent(content string) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		encoded, _ := json.Marshal(content)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(encoded) + `}}]}`))
+	}
+}
+
+func replyWithStatus(status int) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		http.Error(w, "model capacity is saturated", status)
+	}
+}
+
+func TestParseModelListSplitsCommaSeparatedModels(t *testing.T) {
+	got := ParseModelList(" first-model , ,second-model,third-model ")
+	want := []string{"first-model", "second-model", "third-model"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("ParseModelList() = %q, want %q", got, want)
+	}
+	if got := ParseModelList(" , "); len(got) != 0 {
+		t.Fatalf("ParseModelList() of separators only = %q, want empty", got)
+	}
+}
+
+func TestAnalyzeEntryFallsBackWhenModelRequestFails(t *testing.T) {
+	server, requestedModels := modelReplyServer(t, map[string]func(w http.ResponseWriter){
+		"busy-model":   replyWithStatus(http.StatusTooManyRequests),
+		"backup-model": replyWithContent(validAnalysisJSON),
+	})
+
+	analysis, modelName, err := NewClient(server.URL, "secret", "busy-model, backup-model").AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if modelName != "backup-model" {
+		t.Fatalf("model = %q, want backup-model", modelName)
+	}
+	if analysis.Summary != "Release 2.0 adds X" {
+		t.Fatalf("summary = %q", analysis.Summary)
+	}
+	if strings.Join(*requestedModels, "|") != "busy-model|backup-model" {
+		t.Fatalf("requested models = %q", *requestedModels)
+	}
+}
+
+func TestAnalyzeEntryFallsBackWhenReplyIsNotAnAnalysis(t *testing.T) {
+	server, requestedModels := modelReplyServer(t, map[string]func(w http.ResponseWriter){
+		"chatty-model": replyWithContent("I cannot produce JSON for this article."),
+		"backup-model": replyWithContent(validAnalysisJSON),
+	})
+
+	_, modelName, err := NewClient(server.URL, "secret", "chatty-model,backup-model").AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if modelName != "backup-model" {
+		t.Fatalf("model = %q, want backup-model", modelName)
+	}
+	if strings.Join(*requestedModels, "|") != "chatty-model|backup-model" {
+		t.Fatalf("requested models = %q", *requestedModels)
+	}
+}
+
+func TestAnalyzeEntryStopsAtFirstWorkingModel(t *testing.T) {
+	server, requestedModels := modelReplyServer(t, map[string]func(w http.ResponseWriter){
+		"first-model":  replyWithContent(validAnalysisJSON),
+		"second-model": replyWithStatus(http.StatusInternalServerError),
+	})
+
+	_, modelName, err := NewClient(server.URL, "secret", "first-model,second-model").AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
+	if err != nil || modelName != "first-model" {
+		t.Fatalf("AnalyzeEntry() model = %q, err = %v; want first-model without error", modelName, err)
+	}
+	if strings.Join(*requestedModels, "|") != "first-model" {
+		t.Fatalf("requested models = %q, want only first-model", *requestedModels)
+	}
+}
+
+func TestAnalyzeEntryReportsEveryModelWhenAllFail(t *testing.T) {
+	server, _ := modelReplyServer(t, map[string]func(w http.ResponseWriter){
+		"first-model":  replyWithStatus(http.StatusTooManyRequests),
+		"second-model": replyWithStatus(http.StatusServiceUnavailable),
+	})
+
+	_, _, err := NewClient(server.URL, "secret", "first-model,second-model").AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
+	if err == nil {
+		t.Fatal("expected an error when every model fails")
+	}
+	for _, expected := range []string{"first-model", "status 429", "second-model", "status 503"} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Fatalf("error %q does not contain %q", err, expected)
+		}
+	}
+}
+
+func TestPageSummaryFallsBackToNextModel(t *testing.T) {
+	server, _ := modelReplyServer(t, map[string]func(w http.ResponseWriter){
+		"busy-model":   replyWithStatus(http.StatusTooManyRequests),
+		"backup-model": replyWithContent("Digest of the page."),
+	})
+
+	summary, err := NewClient(server.URL, "secret", "busy-model,backup-model").GeneratePageSummary("[Source: Blog] Release: notes", "en_US")
+	if err != nil || summary != "Digest of the page." {
+		t.Fatalf("GeneratePageSummary() = %q, %v", summary, err)
+	}
+}
+
+func TestConnectionNamesFailingFallbackModel(t *testing.T) {
+	server, requestedModels := modelReplyServer(t, map[string]func(w http.ResponseWriter){
+		"working-model": replyWithContent(validAnalysisJSON),
+		"broken-model":  replyWithStatus(http.StatusNotFound),
+	})
+
+	err := NewClient(server.URL, "secret", "working-model,broken-model").TestConnection()
+	if err == nil || !strings.HasPrefix(err.Error(), "broken-model: ") {
+		t.Fatalf("TestConnection() error = %v, want an error naming broken-model", err)
+	}
+	if strings.Join(*requestedModels, "|") != "working-model|broken-model" {
+		t.Fatalf("requested models = %q, want each model tested", *requestedModels)
+	}
+}
+
+func TestConnectionRejectsEmptyModelList(t *testing.T) {
+	if err := NewClient("http://127.0.0.1:1", "secret", " , ").TestConnection(); err == nil {
+		t.Fatal("expected an error for an empty model list")
+	}
+}

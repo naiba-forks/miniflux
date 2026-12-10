@@ -26,7 +26,8 @@
         <label for="form-ai-api-key">{{ t "form.integration.ai_api_key" }}</label>
         <input type="password" name="ai_api_key" id="form-ai-api-key" value="" placeholder="{{ if .provider.AIAPIKey }}{{ t "page.ai_settings.secret_kept" }}{{ end }}" spellcheck="false" autocomplete="new-password">
         <label for="form-ai-model">{{ t "form.integration.ai_model" }}</label>
-        <input type="text" name="ai_model" id="form-ai-model" value="{{ .provider.AIModel }}" placeholder="gpt-4o-mini" spellcheck="false">
+        <input type="text" name="ai_model" id="form-ai-model" value="{{ .provider.AIModel }}" placeholder="gpt-4o-mini, gpt-4.1-mini" spellcheck="false">
+        <p class="form-help">{{ t "form.integration.ai_model_help" }}</p>
         <div class="buttons">
             <button type="submit" class="button button-primary" data-label-loading="{{ t "form.submit.saving" }}">{{ t "action.update" }}</button>
             <button type="button" class="button" id="ai-test-connection"

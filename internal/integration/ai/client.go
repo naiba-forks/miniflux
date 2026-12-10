@@ -6,8 +6,10 @@ package ai // import "miniflux.app/v2/internal/integration/ai"
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"regexp"
@@ -35,34 +37,93 @@ var thinkingTagRegexp = regexp.MustCompile(`(?s)<think>.*?</think>`)
 type Client struct {
 	providerURL string // e.g. "https://api.openai.com/v1"
 	apiKey      string
-	model       string
+	// models are tried in order; a later model is used only when every
+	// earlier model fails for the same request.
+	models []string
 }
 
 // NewClient creates a new AI client for the given OpenAI-compatible provider.
-func NewClient(providerURL, apiKey, model string) *Client {
+// modelList is one model or a comma-separated list of fallback models.
+func NewClient(providerURL, apiKey, modelList string) *Client {
 	return &Client{
 		providerURL: providerURL,
 		apiKey:      apiKey,
-		model:       model,
+		models:      ParseModelList(modelList),
 	}
+}
+
+// ParseModelList splits a comma-separated model setting into model names.
+func ParseModelList(modelList string) []string {
+	var models []string
+	for _, name := range strings.Split(modelList, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			models = append(models, name)
+		}
+	}
+	return models
 }
 
 // TestConnection verifies the complete OpenAI-compatible analysis path,
 // including authentication, model availability, and the expected JSON output.
+// Every configured model is tested on its own, because a fallback model
+// that does not work would only be found when the first model fails.
 func (c *Client) TestConnection() error {
-	_, err := c.AnalyzeEntry(AnalysisInput{
-		Title:    "Connection test",
-		Content:  "This is a short connection test article about a new open source release with concrete version numbers.",
-		Language: "en_US",
-	})
-	return err
+	if len(c.models) == 0 {
+		return errors.New("ai: no model is configured")
+	}
+	for _, modelName := range c.models {
+		single := &Client{providerURL: c.providerURL, apiKey: c.apiKey, models: []string{modelName}}
+		if _, _, err := single.AnalyzeEntry(AnalysisInput{
+			Title:    "Connection test",
+			Content:  "This is a short connection test article about a new open source release with concrete version numbers.",
+			Language: "en_US",
+		}); err != nil {
+			return fmt.Errorf("%s: %w", modelName, err)
+		}
+	}
+	return nil
 }
 
-// chat sends one system + user message pair to /chat/completions and
-// returns the assistant text with any <think> block removed.
+// chat returns the reply of the first model that answers.
 func (c *Client) chat(systemPrompt, userMessage string, timeout time.Duration) (string, error) {
+	content, _, err := c.completeWithFallback(systemPrompt, userMessage, timeout, nil)
+	return content, err
+}
+
+// completeWithFallback sends the request to each model in order and returns
+// the first reply that accept (when given) does not reject, together with
+// the model that produced it. A rejected reply counts as a failure, so a
+// model that answers with unusable output also moves to the next model.
+func (c *Client) completeWithFallback(systemPrompt, userMessage string, timeout time.Duration, accept func(content string) error) (string, string, error) {
+	if len(c.models) == 0 {
+		return "", "", errors.New("ai: no model is configured")
+	}
+	var failures []error
+	for index, modelName := range c.models {
+		content, err := c.chatWithModel(modelName, systemPrompt, userMessage, timeout)
+		if err == nil && accept != nil {
+			err = accept(content)
+		}
+		if err == nil {
+			return content, modelName, nil
+		}
+		failures = append(failures, fmt.Errorf("%s: %w", modelName, err))
+		if index+1 < len(c.models) {
+			slog.Warn("AI model failed, trying the next model",
+				slog.String("model", modelName),
+				slog.String("next_model", c.models[index+1]),
+				slog.Any("error", err),
+			)
+		}
+	}
+	return "", "", errors.Join(failures...)
+}
+
+// chatWithModel sends one system + user message pair to /chat/completions
+// and returns the assistant text with any <think> block removed.
+func (c *Client) chatWithModel(modelName, systemPrompt, userMessage string, timeout time.Duration) (string, error) {
 	requestPayload := chatCompletionRequest{
-		Model: c.model,
+		Model: modelName,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userMessage},

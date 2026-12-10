@@ -342,6 +342,7 @@
     "form.integration.ai_force_backfill": "Forzar rexeneración de todos os resumos",
     "form.integration.ai_force_backfill_loading": "Rexenerando...",
     "form.integration.ai_model": "Model",
+    "form.integration.ai_model_help": "Separate several models with commas. When a model fails, the next one is used.",
     "form.integration.ai_provider_url": "OpenAI-compatible API URL",
     "form.integration.ai_push_test": "Send test notification",
     "form.integration.ai_push_test_success": "Test notification sent.",

@@ -91,18 +91,23 @@ func buildAnalysisPrompt(input AnalysisInput) string {
 }
 
 // AnalyzeEntry sends one article to the model and returns the validated
-// structured analysis.
-func (c *Client) AnalyzeEntry(input AnalysisInput) (*airanking.Analysis, error) {
+// structured analysis and the model that produced it. A reply that is not a
+// valid analysis makes the next configured model try the article.
+func (c *Client) AnalyzeEntry(input AnalysisInput) (*airanking.Analysis, string, error) {
 	cleanContent := truncateContent(stripHTMLTags(input.Content), maxContentLength)
-	content, err := c.chat(buildAnalysisPrompt(input), input.Title+"\n\n"+cleanContent, defaultClientTimeout*2)
+	var analysis *airanking.Analysis
+	_, modelName, err := c.completeWithFallback(buildAnalysisPrompt(input), input.Title+"\n\n"+cleanContent, defaultClientTimeout*2, func(content string) error {
+		parsed, parseErr := parseAnalysis(content)
+		if parseErr != nil {
+			return fmt.Errorf("ai: unable to parse analysis JSON from model response: %v (raw: %s)", parseErr, truncateContent(content, 256))
+		}
+		analysis = parsed
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	analysis, err := parseAnalysis(content)
-	if err != nil {
-		return nil, fmt.Errorf("ai: unable to parse analysis JSON from model response: %v (raw: %s)", err, truncateContent(content, 256))
-	}
-	return analysis, nil
+	return analysis, modelName, nil
 }
 
 func parseAnalysis(content string) (*airanking.Analysis, error) {

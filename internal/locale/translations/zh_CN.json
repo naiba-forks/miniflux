@@ -277,6 +277,7 @@
     "form.integration.ai_status_failed": "处理失败",
     "form.integration.ai_status_stopped": "已停止",
     "form.integration.ai_model": "模型",
+    "form.integration.ai_model_help": "可填写多个模型，用英文逗号分隔。前一个模型失败时自动使用下一个。",
     "form.integration.ai_provider_url": "OpenAI 兼容 API 地址",
     "form.integration.apprise_activate": "将新条目推送到 Apprise",
     "form.integration.apprise_services_url": "使用逗号分隔的 Apprise 服务 URL 列表",

@@ -686,6 +686,7 @@
     "form.integration.ai_status_failed": "Thất bại",
     "form.integration.ai_status_stopped": "Đã dừng",
     "form.integration.ai_model": "Mô hình",
+    "form.integration.ai_model_help": "Separate several models with commas. When a model fails, the next one is used.",
     "form.integration.ai_provider_url": "URL API tương thích với OpenAI",
     "page.ai_digest.title": "Tổng hợp AI",
     "ai.cluster_other_sources": [

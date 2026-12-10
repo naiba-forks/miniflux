@@ -250,6 +250,7 @@
     "form.integration.ai_force_backfill": "모든 요약 강제 재생성",
     "form.integration.ai_force_backfill_loading": "재생성 중...",
     "form.integration.ai_model": "모델",
+    "form.integration.ai_model_help": "Separate several models with commas. When a model fails, the next one is used.",
     "form.integration.ai_provider_url": "OpenAI 호환 API URL",
     "form.integration.ai_stop_backfill": "백필 중지",
     "entry.ai_score": "AI score",
