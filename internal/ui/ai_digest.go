@@ -51,7 +51,7 @@ func (h *handler) showAIDigestPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	globalScope := func(builder *storage.EntryQueryBuilder) { builder.WithGloballyVisible() }
-	aiView, err := h.buildAIListView(user, entries, globalScope)
+	aiView, err := h.buildAIListView(user, entries, globalScope, h.routePath("/ai-folded"))
 	if err != nil {
 		response.HTMLServerError(w, r, err)
 		return

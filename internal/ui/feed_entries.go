@@ -72,7 +72,7 @@ func (h *handler) showFeedEntriesPage(w http.ResponseWriter, r *http.Request) {
 
 	aiView := &aiListView{}
 	if aiConfigured {
-		aiView, err = h.buildAIListView(user, entries, func(builder *storage.EntryQueryBuilder) { builder.WithFeedID(feed.ID) })
+		aiView, err = h.buildAIListView(user, entries, func(builder *storage.EntryQueryBuilder) { builder.WithFeedID(feed.ID) }, h.routePath("/feed/%d/ai-folded", feed.ID))
 		if err != nil {
 			response.HTMLServerError(w, r, err)
 			return

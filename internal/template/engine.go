@@ -37,6 +37,7 @@ func (e *Engine) ParseTemplates() {
 	templates := map[string][]string{ // this isn't a global variable so that it can be garbage-collected.
 		"ai_digest.html":           {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
 		"ai_watch_entries.html":    {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
+		"ai_folded_review.html":    {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
 		"ai_settings.html":         {"layout.html", "settings_menu.html"},
 		"about.html":               {"layout.html", "settings_menu.html"},
 		"add_subscription.html":    {"feed_menu.html", "layout.html", "settings_menu.html"},

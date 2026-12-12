@@ -125,6 +125,19 @@ type EntryAIInsight struct {
 	ThumbReason    string
 }
 
+// FoldReasonFeatures returns the features of the two strongest reasons
+// that raised the probability of rejection. Reasons are sorted by absolute
+// value, so reasons that lowered it are skipped.
+func (i *EntryAIInsight) FoldReasonFeatures() []string {
+	var features []string
+	for _, reason := range i.Reasons {
+		if reason.Value > 0 && len(features) < 2 {
+			features = append(features, reason.Feature)
+		}
+	}
+	return features
+}
+
 // AIFeedbackEvent is one row of ai_feedback_events.
 type AIFeedbackEvent struct {
 	ID        int64

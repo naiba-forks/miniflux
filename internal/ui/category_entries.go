@@ -72,7 +72,7 @@ func (h *handler) showCategoryEntriesPage(w http.ResponseWriter, r *http.Request
 
 	aiView := &aiListView{}
 	if aiConfigured {
-		aiView, err = h.buildAIListView(user, entries, func(builder *storage.EntryQueryBuilder) { builder.WithCategoryID(category.ID) })
+		aiView, err = h.buildAIListView(user, entries, func(builder *storage.EntryQueryBuilder) { builder.WithCategoryID(category.ID) }, h.routePath("/category/%d/ai-folded", category.ID))
 		if err != nil {
 			response.HTMLServerError(w, r, err)
 			return

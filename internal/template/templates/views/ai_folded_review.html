@@ -1,0 +1,80 @@
+{{ define "title"}}{{ t "ai.folded_review_title" }}{{ if .scopeTitle }} · {{ .scopeTitle }}{{ end }} ({{ .total }}){{ end }}
+
+{{ define "page_header"}}
+<section class="page-header" aria-labelledby="page-header-title">
+    <h1 id="page-header-title">
+        {{ t "ai.folded_review_title" }}{{ if .scopeTitle }} · {{ .scopeTitle }}{{ end }}
+        <span aria-hidden="true"> ({{ .total }})</span>
+    </h1>
+    <nav aria-label="{{ t "ai.folded_review_title" }} {{ t "menu.title" }}">
+        <ul>
+            <li><a class="page-link" href="{{ routePath .backPath }}">{{ icon "entries" }}{{ t "ai.folded_review_back" }}</a></li>
+            {{ if eq .sortOrder "newest" }}
+            <li><a class="page-link" href="{{ routePath .scopePath }}">{{ t "ai.folded_review_sort_borderline" }}</a></li>
+            {{ else }}
+            <li><a class="page-link" href="{{ routePath (printf "%s/newest" .scopePath) }}">{{ t "ai.folded_review_sort_newest" }}</a></li>
+            {{ end }}
+        </ul>
+    </nav>
+</section>
+{{ end }}
+
+{{ define "content"}}
+{{ if not .entries }}
+    <p role="alert" class="alert alert-info">{{ t "ai.folded_review_empty" }}</p>
+{{ else }}
+    <p class="ai-list-section-help">{{ if eq .sortOrder "newest" }}{{ t "ai.folded_review_help_newest" }}{{ else }}{{ t "ai.folded_review_help" }}{{ end }}</p>
+    <div class="pagination-top">{{ template "pagination" .pagination }}</div>
+    {{/* data-ai-folded-section marks every entry of this page as folded for
+    feedback and "mark page as read" (seen folded entries never become
+    training labels). */}}
+    <div class="items hide-read-items ai-folded-review" data-ai-page="ai-folded" data-ai-folded-section>
+        {{ range .entries }}
+        {{ $insight := index $.ai.Insights .ID }}
+        <article
+            class="item entry-item {{ if $.user.EntrySwipe }}entry-swipe{{ end }} item-status-{{ .Status }}"
+            data-id="{{ .ID }}" data-ai-folded-id="{{ .ID }}"{{ template "ai_item_attributes" $insight }}
+            aria-labelledby="entry-title-{{ .ID }}"
+            tabindex="-1"
+        >
+            <header class="item-header" dir="auto">
+                <h2 id="entry-title-{{ .ID }}" class="item-title">
+                    <a href="{{ routePath "/unread/entry/%d" .ID }}">
+                        {{ if ne .Feed.Icon.IconID 0 -}}<img src="{{ routePath "/feed-icon/%s" .Feed.Icon.ExternalIconID }}" width="16" height="16" loading="lazy" alt=""> {{ end -}}
+                        {{ .Title }}
+                    </a>
+                </h2>
+            </header>
+            <div class="ai-compact-meta">
+                {{ template "ai_fold_reasons" $insight }}
+                <button type="button" class="item-ai-inline-action" data-ai-unfold="{{ .ID }}">{{ t "ai.unfold_correction" }}</button>
+            </div>
+            {{ with $insight }}{{ if .Analysis.Summary }}
+            <details class="ai-folded-review-summary">
+                <summary>{{ t "ai.folded_review_show_summary" }}</summary>
+                <p class="ai-compact-summary">{{ .Analysis.Summary }}</p>
+            </details>
+            {{ end }}{{ end }}
+            {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry "aiInsight" $insight }}
+            {{ template "ai_reason_picker" $insight }}
+        </article>
+        {{ end }}
+    </div>
+    <section class="page-footer">
+        <ul>
+            <li>
+                <button
+                    class="page-button"
+                    data-action="markPageAsRead"
+                    data-show-only-unread="1"
+                    data-label-question="{{ t "confirm.question" }}"
+                    data-label-yes="{{ t "confirm.yes" }}"
+                    data-label-no="{{ t "confirm.no" }}"
+                    data-label-loading="{{ t "confirm.loading" }}"
+                >{{ icon "mark-page-as-read" }}{{ t "ai.folded_review_mark_page" }}</button>
+            </li>
+        </ul>
+    </section>
+    <div class="pagination-bottom">{{ template "pagination" .pagination }}</div>
+{{ end }}
+{{ end }}

@@ -589,13 +589,15 @@ function markPageAsReadAction() {
     const items = getVisibleEntries();
     if (items.length === 0) return;
 
-    const entryIDs = items.map((element) => parseInt(element.dataset.id, 10));
+    const entryIDSet = new Set(items.map((element) => parseInt(element.dataset.id, 10)));
     const aiSeen = buildAISeenContext(items);
     if (aiSeen) {
         // Failed entries are deliberately not marked read: AI never
         // processed them, so they stay unread until the user reads them.
-        entryIDs.push(...aiSeen.folded_entry_ids, ...aiSeen.cluster_member_ids);
+        // On the folded review page the folded entries are also the items.
+        [...aiSeen.folded_entry_ids, ...aiSeen.cluster_member_ids].forEach((id) => entryIDSet.add(id));
     }
+    const entryIDs = [...entryIDSet];
 
     // Batch DOM writes after all reads
     items.forEach((element) => element.classList.add("item-status-read"));
@@ -1652,7 +1654,8 @@ function buildAISeenContext(items, source = "page") {
         request_id: aiRequestID(),
         page: container.dataset.aiPage,
         folded_entry_ids: single ? [] : ids("[data-ai-folded-id]", "data-ai-folded-id"),
-        folded_expanded: !single && Boolean(foldedSection?.open),
+        // The folded review page shows every folded entry (no <details>).
+        folded_expanded: !single && Boolean(foldedSection) && foldedSection.open !== false,
         failed_entry_ids: single ? [] : ids("[data-ai-failed-id]", "data-ai-failed-id"),
         cluster_member_ids: single || !clusterMembers ? [] : clusterMembers.dataset.aiClusterMembers.split(",").map((id) => parseInt(id, 10)).filter((id) => id > 0),
         exploration_entry_ids: items.filter((item) => item.dataset.aiExploration).map((item) => parseInt(item.dataset.id, 10)),
@@ -1691,7 +1694,7 @@ function aiDisplayContext(element) {
     const item = element.closest(".item");
     return {
         page: page,
-        folded: Boolean(element.closest("[data-ai-folded-section]")),
+        folded: Boolean(element.closest("[data-ai-folded-section], [data-ai-folded-preview]")),
         exploration: Boolean(item?.dataset.aiExploration),
     };
 }
@@ -1760,7 +1763,7 @@ function initializeAIRankingHandlers() {
         const entryID = parseInt(button.dataset.aiUnfold, 10);
         sendAIFeedback([{ entry_id: entryID, event_type: "unfold_correction", context: aiDisplayContext(button) }]).then(() => {
             button.disabled = true;
-            button.closest(".ai-compact-item")?.classList.add("ai-compact-item-corrected");
+            button.closest(".ai-compact-item, .item")?.classList.add("ai-compact-item-corrected");
         }).catch((error) => showToastNotification("read", error.message));
     });
 

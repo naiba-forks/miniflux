@@ -1752,7 +1752,8 @@ footer .elevator {
     border-bottom: 1px dotted var(--entry-header-border-color);
 }
 
-.ai-compact-item-corrected .ai-compact-title {
+.ai-compact-item-corrected .ai-compact-title,
+.ai-compact-item-corrected .item-title a {
     font-weight: bold;
 }
 
@@ -1810,4 +1811,14 @@ footer .elevator {
    rules are more specific than .initially-hidden, so restate it here. */
 #header-menu li.initially-hidden {
     display: none;
+}
+
+.ai-folded-review .ai-compact-meta {
+    margin-top: 4px;
+}
+
+.ai-folded-review-summary > summary {
+    cursor: pointer;
+    color: var(--item-meta-focus-color);
+    font-size: 0.85em;
 }

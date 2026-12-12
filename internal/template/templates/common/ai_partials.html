@@ -50,30 +50,35 @@
 {{ end }}
 {{ end }}
 
-{{/* Folded entries below a list. They are not regular items: keyboard
-navigation and "mark page as read" treat them separately. */}}
+{{/* The reasons of a fold. Nothing is rendered without a reason, so the
+meta line has no empty separator. */}}
+{{ define "ai_fold_reasons" }}{{ with . }}{{ with .FoldReasonFeatures }}<span>{{ range $i, $feature := . }}{{ if $i }}, {{ end }}{{ t (printf "ai.feature.%s" $feature) }}{{ end }}</span>{{ end }}{{ end }}{{ end }}
+
+{{/* Preview of the folded entries most likely to be wrong folds, with a
+link to the review page of all of them. Preview entries are not marked
+read with the page: they stay until they are reviewed. */}}
 {{ define "ai_folded_section" }}
 {{ if .ai.Folded }}
-<details class="ai-list-section" data-ai-folded-section>
-    <summary><h2>{{ t "ai.folded_title" }} <span class="ai-list-section-count">({{ .ai.FoldedTotal }})</span></h2></summary>
+<section class="ai-list-section" data-ai-folded-preview>
+    <h2>{{ t "ai.folded_title" }} <span class="ai-list-section-count">({{ .ai.FoldedTotal }})</span></h2>
     <p class="ai-list-section-help">{{ t "ai.folded_help" }}</p>
     <ul class="ai-compact-list">
         {{ range .ai.Folded }}
         {{ $insight := index $.ai.Insights .ID }}
-        <li class="ai-compact-item" data-ai-folded-id="{{ .ID }}">
+        <li class="ai-compact-item">
             <a class="ai-compact-title" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
             <div class="ai-compact-meta">
                 <span>{{ .Feed.Title }}</span>
-                {{ with $insight }}{{ if .Reasons }}<span>{{ range $i, $r := .Reasons }}{{ if and (lt $i 2) (gt $r.Value 0.0) }}{{ if $i }}, {{ end }}{{ t (printf "ai.feature.%s" $r.Feature) }}{{ end }}{{ end }}</span>{{ end }}{{ end }}
+                {{ template "ai_fold_reasons" $insight }}
                 <button type="button" class="item-ai-inline-action" data-ai-unfold="{{ .ID }}">{{ t "ai.unfold_correction" }}</button>
             </div>
-            {{ with $insight }}{{ if .Analysis.Summary }}<p class="ai-compact-summary">{{ .Analysis.Summary }}</p>{{ end }}{{ end }}
         </li>
         {{ end }}
     </ul>
-    {{ if gt .ai.FoldedTotal (len .ai.Folded) }}<p class="ai-list-section-help">{{ t "ai.folded_more" (len .ai.Folded) }}</p>{{ end }}
-</details>
+    <p><a class="page-link" href="{{ .ai.FoldedReviewURL }}">{{ t "ai.folded_review_link" .ai.FoldedTotal }}</a></p>
+</section>
 {{ end }}
+
 {{ if .ai.ClusterMemberIDs }}<span class="initially-hidden" data-ai-cluster-members="{{ range $i, $id := .ai.ClusterMemberIDs }}{{ if $i }},{{ end }}{{ $id }}{{ end }}"></span>{{ end }}
 {{ end }}
 

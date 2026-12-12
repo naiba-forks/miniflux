@@ -57,6 +57,12 @@ func Serve(store *storage.Storage, pool *worker.Pool) http.Handler {
 
 	// AI Digest page.
 	mux.HandleFunc("GET /ai-digest", handler.showAIDigestPage)
+	mux.HandleFunc("GET /ai-folded", handler.showAIFoldedReviewPage)
+	mux.HandleFunc("GET /ai-folded/{sort}", handler.showAIFoldedReviewPage)
+	mux.HandleFunc("GET /feed/{feedID}/ai-folded", handler.showAIFoldedReviewPage)
+	mux.HandleFunc("GET /feed/{feedID}/ai-folded/{sort}", handler.showAIFoldedReviewPage)
+	mux.HandleFunc("GET /category/{categoryID}/ai-folded", handler.showAIFoldedReviewPage)
+	mux.HandleFunc("GET /category/{categoryID}/ai-folded/{sort}", handler.showAIFoldedReviewPage)
 	mux.HandleFunc("POST /ai-feedback", handler.recordAIFeedback)
 	mux.HandleFunc("GET /ai-watches/{watchID}/entries", handler.showAIWatchEntriesPage)
 

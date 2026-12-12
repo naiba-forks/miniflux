@@ -126,8 +126,8 @@ func TestAIPagesRenderPersonalizedLists(t *testing.T) {
 		`data-ai-page="ai-digest"`,
 		fmt.Sprintf(`data-ai-thumb-down="%d"`, fixture.ID("Normal one")),
 		"Summary of Normal one",
-		`data-ai-folded-section`,
-		fmt.Sprintf(`data-ai-folded-id="%d"`, fixture.ID("Junk buy now")),
+		`data-ai-folded-preview`,
+		fmt.Sprintf(`data-ai-unfold="%d"`, fixture.ID("Junk buy now")),
 		fmt.Sprintf(`data-ai-failed-id="%d"`, fixture.ID("Broken article")),
 		`class="item-ai-watches"`,
 		"Cheap hosting or VPS offers",
@@ -150,8 +150,8 @@ func TestAIPagesRenderPersonalizedLists(t *testing.T) {
 	if !strings.Contains(feed, `data-ai-page="feed"`) || !strings.Contains(feed, fmt.Sprintf(`data-id="%d"`, fixture.ID("Broken article"))) {
 		t.Error("feed page must be ranked and keep unprocessed entries")
 	}
-	if !strings.Contains(feed, fmt.Sprintf(`data-ai-folded-id="%d"`, fixture.ID("Junk buy now"))) {
-		t.Error("feed page must show folded entries in the folded section")
+	if !strings.Contains(feed, fmt.Sprintf(`data-ai-unfold="%d"`, fixture.ID("Junk buy now"))) || !strings.Contains(feed, fmt.Sprintf(`href="/feed/%d/ai-folded"`, fixture.FeedID)) {
+		t.Error("feed page must preview folded entries and link to their review page")
 	}
 	category, err := fixture.Store.FirstCategory(fixture.User.ID)
 	if err != nil {
@@ -355,5 +355,80 @@ func TestIntegrationsSaveKeepsAIProvider(t *testing.T) {
 	}
 	if !after.GotifyEnabled {
 		t.Fatal("the integration form itself must still be saved")
+	}
+}
+
+func TestAIFoldedReviewListsEveryFoldedEntryBorderlineFirst(t *testing.T) {
+	fixture := servertest.NewAIFixture(t)
+	fixture.FoldEntry(t, "Junk buy now", 0.95)
+	fixture.FoldEntry(t, "Normal two", 0.61)
+	fixture.FoldEntry(t, "Frankfurt server sale", 0.8)
+	client := login(t, fixture)
+
+	// The list only previews folded entries; they are not items of the
+	// page, so "mark page as read" leaves them for the review page.
+	digest := client.get("/ai-digest")
+	if !strings.Contains(digest, `data-ai-folded-preview`) || !strings.Contains(digest, `href="/ai-folded"`) {
+		t.Error("the AI page must preview folded entries and link to the review page")
+	}
+	if strings.Contains(digest, `data-ai-folded-id=`) {
+		t.Error("previewed folded entries must not be marked read with the page")
+	}
+
+	review := client.get("/ai-folded")
+	positions := make([]int, 0, 3)
+	for _, title := range []string{"Normal two", "Frankfurt server sale", "Junk buy now"} {
+		position := strings.Index(review, fmt.Sprintf(`data-ai-folded-id="%d"`, fixture.ID(title)))
+		if position < 0 {
+			t.Fatalf("review page is missing folded entry %q", title)
+		}
+		positions = append(positions, position)
+	}
+	if !slices.IsSorted(positions) {
+		t.Errorf("folded entries must be sorted by probability of rejection, lowest first: %v", positions)
+	}
+	for _, expected := range []string{`data-ai-page="ai-folded"`, `data-ai-folded-section`, `data-action="markPageAsRead"`, fmt.Sprintf(`data-ai-unfold="%d"`, fixture.ID("Normal two")), fmt.Sprintf(`data-ai-thumb-down="%d"`, fixture.ID("Normal two"))} {
+		if !strings.Contains(review, expected) {
+			t.Errorf("review page is missing %q", expected)
+		}
+	}
+	if strings.Contains(review, fmt.Sprintf(`data-ai-folded-id="%d"`, fixture.ID("Normal one"))) {
+		t.Error("the review page must list folded entries only")
+	}
+
+	newest := client.get("/ai-folded/newest")
+	if strings.Index(newest, fmt.Sprintf(`data-id="%d"`, fixture.ID("Frankfurt server sale"))) > strings.Index(newest, fmt.Sprintf(`data-id="%d"`, fixture.ID("Normal two"))) {
+		t.Error("the newest order must list the latest published entry first")
+	}
+
+	feedReview := client.get(fmt.Sprintf("/feed/%d/ai-folded", fixture.FeedID))
+	if !strings.Contains(feedReview, fmt.Sprintf(`data-ai-folded-id="%d"`, fixture.ID("Junk buy now"))) {
+		t.Error("the feed review page must list the folded entries of the feed")
+	}
+	other := servertest.NewAIFixture(t)
+	if status, _ := client.getStatus(fmt.Sprintf("/feed/%d/ai-folded", other.FeedID)); status != http.StatusNotFound {
+		t.Errorf("another user's feed must not be reviewable, got %d", status)
+	}
+
+	// Reviewed folded entries are marked read and recorded as seen folded
+	// entries, which never become training labels.
+	reviewed := fixture.ID("Normal two")
+	status, body := client.postJSON("/entry/status", map[string]any{
+		"entry_ids": []int64{reviewed},
+		"status":    "read",
+		"ai_seen": map[string]any{
+			"source": "page", "request_id": "review-req-1", "page": "ai-folded",
+			"folded_entry_ids": []int64{reviewed}, "folded_expanded": true,
+		},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("status update failed: %d %s", status, body)
+	}
+	events, err := fixture.Store.AIFeedbackEvents(fixture.User.ID, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].EntryID != reviewed || events[0].Context["folded"] != true {
+		t.Fatalf("the reviewed entry must be one seen folded event, got %+v", events)
 	}
 }

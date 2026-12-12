@@ -14,17 +14,22 @@ import (
 
 // Size limits of the secondary sections rendered below a list.
 const (
-	aiFoldedSectionLimit  = 100
+	// The list only previews the folded entries most likely to be wrong
+	// folds; all of them are reviewed on the folded review page.
+	aiFoldedPreviewLimit  = 5
 	aiPendingSectionLimit = 50
 )
 
 // aiListView carries everything list templates need for AI features.
 type aiListView struct {
-	Active           bool
-	Health           model.AIHealth
-	Insights         map[int64]*model.EntryAIInsight
-	Folded           model.Entries
-	FoldedTotal      int
+	Active      bool
+	Health      model.AIHealth
+	Insights    map[int64]*model.EntryAIInsight
+	Folded      model.Entries
+	FoldedTotal int
+	// FoldedReviewURL opens the review page of all folded entries of the
+	// same scope as the list.
+	FoldedReviewURL  string
 	ClusterMemberIDs []int64
 }
 
@@ -37,18 +42,19 @@ func (h *handler) aiHealth(userID int64) model.AIHealth {
 
 // buildAIListView loads insights for the displayed entries and the folded
 // section of the same scope, then freezes their ranking (first display).
-func (h *handler) buildAIListView(user *model.User, entries model.Entries, scope func(*storage.EntryQueryBuilder)) (*aiListView, error) {
+func (h *handler) buildAIListView(user *model.User, entries model.Entries, scope func(*storage.EntryQueryBuilder), foldedReviewURL string) (*aiListView, error) {
 	// Callers only build the view when AI is enabled; health is displayed
 	// (and decides whether the Unread page is hidden) but never removes
 	// entries from the lists.
-	view := &aiListView{Active: true, Health: h.aiHealth(user.ID)}
+	view := &aiListView{Active: true, Health: h.aiHealth(user.ID), FoldedReviewURL: foldedReviewURL}
 
 	foldedBuilder := h.store.NewEntryQueryBuilder(user.ID).
 		WithStatuses(model.EntryStatusUnread).
 		WithAIFoldedList().
 		WithoutContent().
+		WithAIBorderlineFirstSorting().
 		WithSorting("published_at", "DESC").
-		WithLimit(aiFoldedSectionLimit)
+		WithLimit(aiFoldedPreviewLimit)
 	scope(foldedBuilder)
 	folded, foldedTotal, err := foldedBuilder.GetEntriesWithCount()
 	if err != nil {

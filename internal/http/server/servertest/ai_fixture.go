@@ -253,3 +253,16 @@ func (f *AIFixture) Analyses(t *testing.T) map[int64]*model.EntryAIAnalysis {
 	}
 	return analyses
 }
+
+// FoldEntry marks an analyzed entry as folded with the given probability of
+// rejection, for tests that need several folded entries in a known order.
+func (f *AIFixture) FoldEntry(t *testing.T, title string, pReject float64) {
+	t.Helper()
+	result, err := Require(t).db.Exec(`UPDATE entry_ai_analysis SET folded=true, p_reject=$1 WHERE entry_id=$2`, pReject, f.ID(title))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := result.RowsAffected(); rows != 1 {
+		t.Fatalf("entry %q has no AI analysis to fold", title)
+	}
+}

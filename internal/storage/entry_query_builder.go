@@ -306,6 +306,15 @@ func (e *EntryQueryBuilder) WithAIFoldedList() *EntryQueryBuilder {
 	return e
 }
 
+// WithAIBorderlineFirstSorting sorts folded entries by their probability of
+// rejection, lowest first: these are the most likely wrong folds.
+func (e *EntryQueryBuilder) WithAIBorderlineFirstSorting() *EntryQueryBuilder {
+	e.sortExpressions = append(e.sortExpressions, entrySortExpression{
+		expression: "(SELECT a.p_reject FROM entry_ai_analysis a WHERE a.entry_id = e.id) ASC NULLS LAST",
+	})
+	return e
+}
+
 // WithAIPinnedWatchesFirst sorts entries that match a watch first.
 func (e *EntryQueryBuilder) WithAIPinnedWatchesFirst() *EntryQueryBuilder {
 	e.sortExpressions = append(e.sortExpressions, entrySortExpression{expression: aiWatchMatched + " DESC"})
