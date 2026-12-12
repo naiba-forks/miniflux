@@ -1,18 +1,18 @@
-FROM docker.io/library/golang:bookworm AS build
+FROM docker.io/library/golang:trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential git make && rm -rf /var/lib/apt/lists/*
 ADD . /go/src/app
 WORKDIR /go/src/app
 # PIE build dynamically links libc — must compile on glibc (Debian) to match runtime.
 RUN make miniflux
 
-FROM docker.io/library/node:22-alpine AS defuddle
+FROM docker.io/library/node:26-alpine AS defuddle
 RUN apk add --no-cache git
 RUN git clone --depth 1 https://github.com/kepano/defuddle /defuddle
 WORKDIR /defuddle
 RUN npm ci && npm run build
 
 # Debian slim keeps the native headless browser on glibc instead of Alpine musl.
-FROM docker.io/library/debian:bookworm-slim
+FROM docker.io/library/debian:trixie-slim
 
 LABEL org.opencontainers.image.title=Miniflux
 LABEL org.opencontainers.image.description="Miniflux is a minimalist and opinionated feed reader"
@@ -25,14 +25,14 @@ ENV LISTEN_ADDR=0.0.0.0:8080
 # HTML/JS execution, so use Obscura's smaller no-render build with the full
 # stealth feature compiled in.
 ARG TARGETARCH
-ARG OBSCURA_VERSION=v0.2.6
+ARG OBSCURA_VERSION=v0.2.9
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata tini nodejs curl \
     && rm -rf /var/lib/apt/lists/* \
     && ARCH=$(echo "${TARGETARCH}" | sed 's/amd64/x86_64/;s/arm64/aarch64/') \
     && case "${ARCH}" in \
-         x86_64) OBSCURA_SHA256=2b36b2d68d31d4430ccddd3c0d8a765a21bf91fb3c642fd9e551f360a98d6c83 ;; \
-         aarch64) OBSCURA_SHA256=9680c736db45fc7cad067cd20ea04ed032ab4701337fb7029c81bd2a6b9a8c79 ;; \
+         x86_64) OBSCURA_SHA256=1183953f5858e351ac9236df6cfa9bffd45948a9238949994d4d5c3a242ab6da ;; \
+         aarch64) OBSCURA_SHA256=d3b1528168a499b4899c2e1b3e90d9fcffb6bae02c6e82c113f9156e6b9a2809 ;; \
          *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
        esac \
     && curl -fsSL -o /tmp/obscura.tar.gz \
