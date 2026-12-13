@@ -1256,6 +1256,7 @@ function initializeKeyboardShortcuts() {
     keyboardHandler.on("s", () => handleSaveEntryAction());
     keyboardHandler.on("d", handleFetchOriginalContentAction);
     keyboardHandler.on("f", () => handleStarAction());
+    keyboardHandler.on("w", handleAIThumbUpShortcut);
     keyboardHandler.on("x", handleAIThumbDownShortcut);
 
     // Feed actions
@@ -1700,32 +1701,65 @@ function aiDisplayContext(element) {
 }
 
 /**
+ * Show a 👍/👎 button as pressed or not.
+ *
+ * @param {Element|null} button
+ * @param {boolean} pressed
+ */
+function setAIThumbButtonPressed(button, pressed) {
+    if (!button) return;
+    button.setAttribute("aria-pressed", pressed ? "true" : "false");
+    const label = button.querySelector(".icon-label");
+    if (label) label.textContent = pressed ? button.dataset.labelActive : button.dataset.labelDefault;
+}
+
+/**
  * Toggle the thumb-down state of an item and show the reason picker.
+ * 👍 and 👎 exclude each other: the server keeps the latest one.
  *
  * @param {Element} button
  */
 function handleAIThumbDown(button) {
     const entryID = parseInt(button.dataset.aiThumbDown, 10);
     const eventType = button.dataset.aiEvent;
+    const item = button.closest(".item");
     // The reason picker sits below the meta line of the same item.
-    const picker = button.closest(".item")?.querySelector(".item-ai-reasons");
-    const label = button.querySelector(".ai-thumb-down-label");
+    const picker = item?.querySelector(".item-ai-reasons");
     const active = button.getAttribute("aria-pressed") === "true";
 
     if (active) {
         if (eventType !== "thumb_down") return;
         sendAIFeedback([{ entry_id: entryID, event_type: "thumb_down_revoked", context: aiDisplayContext(button) }]).then(() => {
-            button.setAttribute("aria-pressed", "false");
+            setAIThumbButtonPressed(button, false);
             picker?.classList.add("initially-hidden");
-            if (label) label.textContent = button.dataset.labelDefault;
         });
         return;
     }
 
     sendAIFeedback([{ entry_id: entryID, event_type: eventType, context: aiDisplayContext(button) }]).then(() => {
-        button.setAttribute("aria-pressed", "true");
-        if (label) label.textContent = button.dataset.labelActive;
+        setAIThumbButtonPressed(button, true);
+        setAIThumbButtonPressed(item?.querySelector("[data-ai-thumb-up]"), false);
         picker?.classList.remove("initially-hidden");
+    }).catch((error) => showToastNotification("read", error.message));
+}
+
+/**
+ * Toggle the thumb-up state of an item.
+ *
+ * @param {Element} button
+ */
+function handleAIThumbUp(button) {
+    const entryID = parseInt(button.dataset.aiThumbUp, 10);
+    const item = button.closest(".item");
+    const active = button.getAttribute("aria-pressed") === "true";
+    const eventType = active ? "thumb_up_revoked" : "thumb_up";
+
+    sendAIFeedback([{ entry_id: entryID, event_type: eventType, context: aiDisplayContext(button) }]).then(() => {
+        setAIThumbButtonPressed(button, !active);
+        if (!active) {
+            setAIThumbButtonPressed(item?.querySelector("[data-ai-thumb-down]"), false);
+            item?.querySelector(".item-ai-reasons")?.classList.add("initially-hidden");
+        }
     }).catch((error) => showToastNotification("read", error.message));
 }
 
@@ -1752,10 +1786,19 @@ function handleAIThumbDownShortcut() {
     if (button) handleAIThumbDown(button);
 }
 
+/**
+ * Keyboard shortcut: thumb-up the current item.
+ */
+function handleAIThumbUpShortcut() {
+    const button = document.querySelector(".current-item [data-ai-thumb-up]");
+    if (button) handleAIThumbUp(button);
+}
+
 function initializeAIRankingHandlers() {
     if (!document.body.dataset.aiFeedbackUrl) return;
 
     onClick("button[data-ai-thumb-down]", (event) => handleAIThumbDown(event.target.closest("button")));
+    onClick("button[data-ai-thumb-up]", (event) => handleAIThumbUp(event.target.closest("button")));
     onClick(".item-ai-reasons button[data-ai-reason]", (event) => handleAIThumbDownReason(event.target));
 
     onClick("button[data-ai-unfold]", (event) => {

@@ -264,7 +264,8 @@ func scheduleAIFeedbackOnline(store *storage.Storage, userID int64, events []mod
 	labelEvents := make([]model.AIFeedbackEvent, 0, len(events))
 	for _, event := range events {
 		switch event.Type {
-		case airanking.EventThumbDown, airanking.EventOpened, airanking.EventStarred, airanking.EventUnfoldCorrection, airanking.EventSeenMarkedRead:
+		case airanking.EventThumbDown, airanking.EventThumbDownRevoked, airanking.EventThumbUp, airanking.EventThumbUpRevoked,
+			airanking.EventOpened, airanking.EventStarred, airanking.EventUnfoldCorrection, airanking.EventSeenMarkedRead:
 			labelEvents = append(labelEvents, event)
 		}
 	}

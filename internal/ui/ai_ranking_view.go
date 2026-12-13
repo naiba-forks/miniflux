@@ -95,7 +95,7 @@ func (h *handler) buildAIInsights(user *model.User, entries model.Entries) (map[
 	if err != nil {
 		return nil, nil, err
 	}
-	thumbs, err := h.store.ThumbDownStates(user.ID, ids)
+	thumbs, err := h.store.AIThumbStates(user.ID, ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -134,9 +134,8 @@ func (h *handler) buildAIInsights(user *model.User, entries model.Entries) (map[
 			Reasons:     analysis.FoldReasons,
 			ClusterID:   analysis.ClusterID,
 		}
-		if reason, thumbed := thumbs[entry.ID]; thumbed {
-			insight.ThumbedDown, insight.ThumbReason = true, reason
-		}
+		thumb := thumbs[entry.ID]
+		insight.ThumbedDown, insight.ThumbReason, insight.ThumbedUp = thumb.Down, thumb.DownReason, thumb.Up
 		for _, member := range members[analysis.ClusterID] {
 			if member.EntryID == entry.ID {
 				continue

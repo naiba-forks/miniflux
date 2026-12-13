@@ -91,12 +91,12 @@ func TestAnalysisPromptIncludesProfileExamplesAndWatches(t *testing.T) {
 	prompt := buildAnalysisPrompt(AnalysisInput{
 		Language:        "zh_CN",
 		InterestProfile: "不想看手机促销",
-		Examples:        []AnalysisExample{{Title: "Phone sale", Rejected: true, Reason: "promotional"}, {Title: "Go release", Rejected: false}, {Title: "Which rod to buy?", Rejected: true, Reason: "unanswered_question"}},
+		Examples:        []AnalysisExample{{Title: "Phone sale", Rejected: true, Reason: "promotional"}, {Title: "Go release", Rejected: false}, {Title: "Which rod to buy?", Rejected: true, Reason: "not_interested"}},
 		Watches:         []AnalysisWatch{{ID: 7, Condition: "Go 发布新版本"}},
 	})
 	for _, expected := range []string{
 		"Simplified Chinese", "不想看手机促销", "REJECTED (advertorial): Phone sale",
-		"REJECTED (a question without good answers): Which rod to buy?", "ACCEPTED: Go release",
+		"REJECTED (not interested in this topic or kind of post): Which rod to buy?", "ACCEPTED: Go release",
 		"7: Go 发布新版本", "satisfies all its conditions", "do not decrease info_density or originality because the body is missing",
 	} {
 		if !strings.Contains(prompt, expected) {
@@ -342,5 +342,26 @@ func TestConnectionNamesFailingFallbackModel(t *testing.T) {
 func TestConnectionRejectsEmptyModelList(t *testing.T) {
 	if err := NewClient("http://127.0.0.1:1", "secret", " , ").TestConnection(); err == nil {
 		t.Fatal("expected an error for an empty model list")
+	}
+}
+
+func TestInterestProfileAdditionsParsesNewLinesOnly(t *testing.T) {
+	server, _ := modelReplyServer(t, map[string]func(w http.ResponseWriter){
+		"profile-model": replyWithContent("Here are the lines:\n- Does not want buying requests\n- Wants Go releases\nnote\n- third\n- fourth\n- fifth"),
+		"none-model":    replyWithContent("NONE"),
+	})
+
+	additions, err := NewClient(server.URL, "secret", "profile-model").GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"- Does not want buying requests", "- Wants Go releases", "- third", "- fourth"}
+	if strings.Join(additions, "|") != strings.Join(want, "|") {
+		t.Fatalf("additions = %q, want the first four '- ' lines %q", additions, want)
+	}
+
+	none, err := NewClient(server.URL, "secret", "none-model").GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
+	if err != nil || len(none) != 0 {
+		t.Fatalf("NONE must mean no additions, got %q (%v)", none, err)
 	}
 }

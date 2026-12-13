@@ -47,13 +47,23 @@
         <li class="item-meta-icons-ai-feedback">
             <button
                 aria-describedby="entry-title-{{ .EntryID }}"
+                title="{{ t "ai.thumb_up_hint" }}"
+                data-ai-thumb-up="{{ .EntryID }}"
+                aria-pressed="{{ if .ThumbedUp }}true{{ else }}false{{ end }}"
+                data-label-default="{{ t "ai.thumb_up" }}"
+                data-label-active="{{ t "ai.thumb_up_undo" }}"
+                >{{ icon "thumb-up" }}<span class="icon-label">{{ if .ThumbedUp }}{{ t "ai.thumb_up_undo" }}{{ else }}{{ t "ai.thumb_up" }}{{ end }}</span></button>
+        </li>
+        <li class="item-meta-icons-ai-feedback">
+            <button
+                aria-describedby="entry-title-{{ .EntryID }}"
                 title="{{ t "ai.thumb_down_hint" }}"
                 data-ai-thumb-down="{{ .EntryID }}"
                 data-ai-event="thumb_down"
                 aria-pressed="{{ if .ThumbedDown }}true{{ else }}false{{ end }}"
                 data-label-default="{{ t "ai.thumb_down" }}"
                 data-label-active="{{ t "ai.thumb_down_undo" }}"
-                >{{ icon "thumb-down" }}<span class="icon-label ai-thumb-down-label">{{ if .ThumbedDown }}{{ t "ai.thumb_down_undo" }}{{ else }}{{ t "ai.thumb_down" }}{{ end }}</span></button>
+                >{{ icon "thumb-down" }}<span class="icon-label">{{ if .ThumbedDown }}{{ t "ai.thumb_down_undo" }}{{ else }}{{ t "ai.thumb_down" }}{{ end }}</span></button>
         </li>
         {{ end }}
         {{ if .entry.ShareCode }}

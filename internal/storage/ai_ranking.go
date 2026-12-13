@@ -24,7 +24,8 @@ func (s *Storage) AISettings(userID int64) (*model.AISettings, error) {
 		SELECT embedding_url, embedding_model, embedding_api_key, fold_threshold, weak_negative_weight,
 			decay_half_life_days, daily_exploration_limit, dedup_threshold, dedup_window_hours,
 			auto_read_folded_days, push_channels, push_daily_limit, push_high_value_enabled,
-			push_quiet_start, push_quiet_end, interest_profile, interest_profile_generated_at, interest_profile_edited
+			push_quiet_start, push_quiet_end, interest_profile, interest_profile_generated_at, interest_profile_edited,
+			interest_profile_added
 		FROM ai_settings WHERE user_id=$1
 	`, userID).Scan(
 		&settings.EmbeddingURL, &settings.EmbeddingModel, &settings.EmbeddingAPIKey, &settings.FoldThreshold,
@@ -32,7 +33,7 @@ func (s *Storage) AISettings(userID int64) (*model.AISettings, error) {
 		&settings.DedupThreshold, &settings.DedupWindowHours, &settings.AutoReadFoldedDays,
 		pq.Array(&settings.PushChannels), &settings.PushDailyLimit, &settings.PushHighValueEnabled,
 		&settings.PushQuietStart, &settings.PushQuietEnd, &settings.InterestProfile, &generatedAt,
-		&settings.InterestProfileEdited,
+		&settings.InterestProfileEdited, &settings.InterestProfileAdded,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return settings, nil
@@ -55,8 +56,9 @@ func (s *Storage) UpdateAISettings(settings *model.AISettings) error {
 		INSERT INTO ai_settings (user_id, embedding_url, embedding_model, embedding_api_key, fold_threshold,
 			weak_negative_weight, decay_half_life_days, daily_exploration_limit, dedup_threshold, dedup_window_hours,
 			auto_read_folded_days, push_channels, push_daily_limit, push_high_value_enabled,
-			push_quiet_start, push_quiet_end, interest_profile, interest_profile_generated_at, interest_profile_edited, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,now())
+			push_quiet_start, push_quiet_end, interest_profile, interest_profile_generated_at, interest_profile_edited,
+			interest_profile_added, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now())
 		ON CONFLICT (user_id) DO UPDATE SET
 			embedding_url=EXCLUDED.embedding_url, embedding_model=EXCLUDED.embedding_model,
 			embedding_api_key=EXCLUDED.embedding_api_key, fold_threshold=EXCLUDED.fold_threshold,
@@ -67,12 +69,14 @@ func (s *Storage) UpdateAISettings(settings *model.AISettings) error {
 			push_daily_limit=EXCLUDED.push_daily_limit, push_high_value_enabled=EXCLUDED.push_high_value_enabled,
 			push_quiet_start=EXCLUDED.push_quiet_start, push_quiet_end=EXCLUDED.push_quiet_end,
 			interest_profile=EXCLUDED.interest_profile, interest_profile_generated_at=EXCLUDED.interest_profile_generated_at,
-			interest_profile_edited=EXCLUDED.interest_profile_edited, updated_at=now()
+			interest_profile_edited=EXCLUDED.interest_profile_edited,
+			interest_profile_added=EXCLUDED.interest_profile_added, updated_at=now()
 	`, settings.UserID, settings.EmbeddingURL, settings.EmbeddingModel, settings.EmbeddingAPIKey, settings.FoldThreshold,
 		settings.WeakNegativeWeight, settings.DecayHalfLifeDays, settings.DailyExplorationLimit, settings.DedupThreshold,
 		settings.DedupWindowHours, settings.AutoReadFoldedDays, pq.Array(settings.PushChannels),
 		settings.PushDailyLimit, settings.PushHighValueEnabled, settings.PushQuietStart, settings.PushQuietEnd,
-		settings.InterestProfile, settings.InterestProfileGeneratedAt, settings.InterestProfileEdited)
+		settings.InterestProfile, settings.InterestProfileGeneratedAt, settings.InterestProfileEdited,
+		settings.InterestProfileAdded)
 	if err != nil {
 		return fmt.Errorf("store: unable to save AI settings: %v", err)
 	}
@@ -307,20 +311,28 @@ func (s *Storage) AIFeedbackEvents(userID int64, since time.Time) ([]model.AIFee
 	return events, rows.Err()
 }
 
-// ThumbDownStates returns the current 👎 state (reason) for entries.
-func (s *Storage) ThumbDownStates(userID int64, entryIDs []int64) (map[int64]string, error) {
-	result := make(map[int64]string)
+// AIThumbState is the current 👍/👎 state of an entry.
+type AIThumbState struct {
+	Up         bool
+	Down       bool
+	DownReason string
+}
+
+// AIThumbStates returns the 👍/👎 state of entries. The latest of these
+// events wins because 👍 and 👎 exclude each other.
+func (s *Storage) AIThumbStates(userID int64, entryIDs []int64) (map[int64]AIThumbState, error) {
+	result := make(map[int64]AIThumbState)
 	if len(entryIDs) == 0 {
 		return result, nil
 	}
 	rows, err := s.db.Query(`
 		SELECT DISTINCT ON (entry_id) entry_id, event_type, reason
 		FROM ai_feedback_events
-		WHERE user_id=$1 AND entry_id=ANY($2) AND event_type IN ($3, $4)
+		WHERE user_id=$1 AND entry_id=ANY($2) AND event_type IN ($3, $4, $5, $6)
 		ORDER BY entry_id, created_at DESC, id DESC
-	`, userID, pq.Array(entryIDs), airanking.EventThumbDown, airanking.EventThumbDownRevoked)
+	`, userID, pq.Array(entryIDs), airanking.EventThumbDown, airanking.EventThumbDownRevoked, airanking.EventThumbUp, airanking.EventThumbUpRevoked)
 	if err != nil {
-		return nil, fmt.Errorf("store: unable to load thumb-down states: %v", err)
+		return nil, fmt.Errorf("store: unable to load thumb states: %v", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -329,8 +341,11 @@ func (s *Storage) ThumbDownStates(userID int64, entryIDs []int64) (map[int64]str
 		if err := rows.Scan(&entryID, &eventType, &reason); err != nil {
 			return nil, err
 		}
-		if eventType == airanking.EventThumbDown {
-			result[entryID] = reason
+		switch eventType {
+		case airanking.EventThumbDown:
+			result[entryID] = AIThumbState{Down: true, DownReason: reason}
+		case airanking.EventThumbUp:
+			result[entryID] = AIThumbState{Up: true}
 		}
 	}
 	return result, rows.Err()

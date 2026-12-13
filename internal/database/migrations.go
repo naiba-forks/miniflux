@@ -1934,4 +1934,18 @@ var migrations = [...]func(tx *sql.Tx) error{
 		`)
 		return err
 	},
+	func(tx *sql.Tx) (err error) {
+		// Thumb-down reasons were merged into four choices: clickbait and
+		// poorly written became low quality, and "question without good
+		// answers" became not interested (answers arrive after analysis,
+		// so only the question type could be learned). The interest
+		// profile also remembers the lines added by the last automatic
+		// update of a profile the user edited.
+		_, err = tx.Exec(`
+			UPDATE ai_feedback_events SET reason = 'low_quality' WHERE reason IN ('clickbait', 'poor_writing');
+			UPDATE ai_feedback_events SET reason = 'not_interested' WHERE reason = 'unanswered_question';
+			ALTER TABLE ai_settings ADD COLUMN interest_profile_added text NOT NULL DEFAULT '';
+		`)
+		return err
+	},
 }

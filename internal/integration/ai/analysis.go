@@ -35,14 +35,12 @@ type AnalysisInput struct {
 	Watches         []AnalysisWatch
 }
 
-// thumbDownReasonLabels describes stored reasons to the model.
+// thumbDownReasonLabels describes stored reasons to the model. Duplicate
+// reports are not labels, so they never reach the prompt.
 var thumbDownReasonLabels = map[string]string{
-	"clickbait":           "clickbait title",
-	"poor_writing":        "poorly written",
-	"duplicate":           "duplicate of other coverage",
-	"promotional":         "advertorial",
-	"not_interested":      "not interested in the topic",
-	"unanswered_question": "a question without good answers",
+	airanking.ReasonNotInterested: "not interested in this topic or kind of post",
+	airanking.ReasonLowQuality:    "low quality",
+	airanking.ReasonPromotional:   "advertorial",
 }
 
 // buildAnalysisPrompt constructs the system prompt. The model describes the
@@ -180,4 +178,27 @@ func (c *Client) GenerateInterestProfile(feedbackDigest, currentProfile, languag
 		message += "\n\nCurrent profile:\n" + truncateContent(currentProfile, 2000)
 	}
 	return c.chat(system, message, defaultClientTimeout*4)
+}
+
+// GenerateInterestProfileAdditions returns new profile lines for patterns
+// in the feedback that the profile the user edited does not state yet. The
+// user's own lines are kept by the caller; the model never rewrites them.
+func (c *Client) GenerateInterestProfileAdditions(feedbackDigest, currentProfile, language string) ([]string, error) {
+	system := "Read the reading profile of a feed reader user and the feedback below. " +
+		"Write in " + languageName(language, "English") + " up to four new lines for clear patterns in the feedback that the profile does not state. " +
+		"Each line starts with '- ' and states what the user wants or does not want to read. " +
+		"Do not repeat or rewrite lines of the profile. Return only the new lines, or NONE when no line is needed.\n"
+	message := "Profile:\n" + truncateContent(currentProfile, 2000) + "\n\nFeedback:\n" + truncateContent(feedbackDigest, maxContentLength*3)
+	content, err := c.chat(system, message, defaultClientTimeout*4)
+	if err != nil {
+		return nil, err
+	}
+	var additions []string
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "- ") && len(additions) < 4 {
+			additions = append(additions, line)
+		}
+	}
+	return additions, nil
 }

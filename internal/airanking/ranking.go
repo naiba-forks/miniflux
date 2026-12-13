@@ -58,6 +58,8 @@ const (
 	EventSeenMarkedRead   = "seen_marked_read"
 	EventThumbDown        = "thumb_down"
 	EventThumbDownRevoked = "thumb_down_revoked"
+	EventThumbUp          = "thumb_up"
+	EventThumbUpRevoked   = "thumb_up_revoked"
 	EventOpened           = "opened"
 	EventStarred          = "starred"
 	EventUnstarred        = "unstarred"
@@ -66,12 +68,21 @@ const (
 	EventClusterSplit     = "cluster_split"
 )
 
-// Thumb-down reasons for regular articles.
-var ThumbDownReasons = []string{"clickbait", "poor_writing", "duplicate", "promotional", "not_interested", "unanswered_question"}
+// Thumb-down reasons. A reason is context for the language model and the
+// interest profile; only ReasonDuplicate changes training (see BuildLabels).
+const (
+	ReasonNotInterested = "not_interested"
+	ReasonLowQuality    = "low_quality"
+	ReasonPromotional   = "promotional"
+	ReasonDuplicate     = "duplicate"
+)
+
+// ThumbDownReasons lists the reasons offered after a 👎, in display order.
+var ThumbDownReasons = []string{ReasonNotInterested, ReasonLowQuality, ReasonPromotional, ReasonDuplicate}
 
 // ValidEventTypes lists event types accepted from the web UI.
 var ValidEventTypes = map[string]bool{
-	EventThumbDown: true, EventThumbDownRevoked: true, EventOpened: true, EventStarred: true,
+	EventThumbDown: true, EventThumbDownRevoked: true, EventThumbUp: true, EventThumbUpRevoked: true, EventOpened: true, EventStarred: true,
 	EventUnstarred: true, EventUnfoldCorrection: true, EventFoldedExpanded: true,
 	EventClusterSplit: true, EventSeenMarkedRead: true,
 }
@@ -117,14 +128,18 @@ type Label struct {
 }
 
 // BuildLabels derives one label per article from its events, in time order.
-// A 👎 that was not revoked is a positive; opening, starring and correcting
-// a fold are strong negatives; being seen and marked read without 👎 is a
-// weak negative because skipping 👎 does not prove an article was wanted.
+// A 👎 that was not revoked is a positive; 👍, opening, starring and
+// correcting a fold are strong negatives; being seen and marked read without
+// 👎 is a weak negative because skipping 👎 does not prove an article was
+// wanted. Offline evaluation on real feedback showed the weak negatives
+// carry most of the ranking signal, including pages marked read in bulk.
 func BuildLabels(events []FeedbackEvent, weakNegativeWeight float64) []Label {
 	type state struct {
 		thumbDown      bool
 		thumbDownTime  time.Time
 		reason         string
+		thumbUp        bool
+		thumbUpTime    time.Time
 		strongNegative bool
 		strongTime     time.Time
 		seen           bool
@@ -146,10 +161,17 @@ func BuildLabels(events []FeedbackEvent, weakNegativeWeight float64) []Label {
 			order = append(order, event.EntryID)
 		}
 		switch event.Type {
+		// 👍 and 👎 exclude each other: the latest one wins.
 		case EventThumbDown:
 			s.thumbDown, s.thumbDownTime, s.reason = true, event.CreatedAt, event.Reason
+			s.thumbUp = false
 		case EventThumbDownRevoked:
 			s.thumbDown, s.reason = false, ""
+		case EventThumbUp:
+			s.thumbUp, s.thumbUpTime = true, event.CreatedAt
+			s.thumbDown, s.reason = false, ""
+		case EventThumbUpRevoked:
+			s.thumbUp = false
 		case EventOpened, EventStarred, EventUnfoldCorrection:
 			s.strongNegative, s.strongTime = true, event.CreatedAt
 		case EventSeenMarkedRead:
@@ -166,8 +188,15 @@ func BuildLabels(events []FeedbackEvent, weakNegativeWeight float64) []Label {
 	for _, entryID := range order {
 		s := states[entryID]
 		switch {
+		case s.thumbDown && s.reason == ReasonDuplicate:
+			// A duplicate says nothing about the article: its story may
+			// be wanted. Treating it as rejected taught the model to
+			// reject the topic, and as seen to accept it; neither holds.
+			continue
 		case s.thumbDown:
 			labels = append(labels, Label{EntryID: entryID, Y: 1, Weight: 1, Time: s.thumbDownTime, Reason: s.reason})
+		case s.thumbUp:
+			labels = append(labels, Label{EntryID: entryID, Y: 0, Weight: 1, Time: s.thumbUpTime})
 		case s.strongNegative:
 			labels = append(labels, Label{EntryID: entryID, Y: 0, Weight: 1, Time: s.strongTime})
 		case s.seen && weakNegativeWeight > 0:

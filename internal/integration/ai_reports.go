@@ -55,13 +55,23 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	for _, event := range events {
 		folded, _ := event.Context["folded"].(bool)
 		exploration, _ := event.Context["exploration"].(bool)
-		metricEvents = append(metricEvents, airanking.MetricEvent{EntryID: event.EntryID, Type: event.Type, Folded: folded, Exploration: exploration})
+		metricEvents = append(metricEvents, airanking.MetricEvent{EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, Folded: folded, Exploration: exploration})
 		if event.Type == airanking.EventThumbDown && event.Reason != "" {
 			reasons = append(reasons, event.Reason)
 		}
 		entryIDs = append(entryIDs, event.EntryID)
 	}
-	report := &AIWeeklyReport{Since: since, Metrics: airanking.ComputeWeeklyMetrics(metricEvents, reasons)}
+	// P(reject) is frozen when an article is first displayed, so it is the
+	// prediction the user actually saw.
+	analyses, err := store.EntryAIAnalyses(userID, entryIDs)
+	if err != nil {
+		return nil, err
+	}
+	pReject := make(map[int64]float64, len(analyses))
+	for entryID, analysis := range analyses {
+		pReject[entryID] = analysis.PReject
+	}
+	report := &AIWeeklyReport{Since: since, Metrics: airanking.ComputeWeeklyMetrics(metricEvents, reasons, pReject)}
 
 	settings, err := store.AISettings(userID)
 	if err != nil {
@@ -86,7 +96,7 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	}
 	engaged := map[int64]bool{}
 	for _, event := range events {
-		if event.Type == airanking.EventOpened || event.Type == airanking.EventStarred {
+		if event.Type == airanking.EventOpened || event.Type == airanking.EventStarred || event.Type == airanking.EventThumbUp {
 			engaged[event.EntryID] = true
 		}
 	}
@@ -133,21 +143,82 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	return report, nil
 }
 
-// RefreshAIInterestProfileIfDue regenerates the profile weekly. A profile
-// the user edited is never overwritten automatically.
+// RefreshAIInterestProfileIfDue updates the profile weekly. A profile the
+// user edited is never rewritten: only new lines are appended. Skipping
+// edited profiles entirely left them stale while feedback kept arriving.
 func RefreshAIInterestProfileIfDue(store *storage.Storage, user *model.User, userIntegrations *model.Integration, now time.Time) error {
 	settings, err := store.AISettings(user.ID)
 	if err != nil {
 		return err
 	}
-	if settings.InterestProfileEdited {
-		return nil
-	}
 	if settings.InterestProfileGeneratedAt != nil && now.Sub(*settings.InterestProfileGeneratedAt) < aiProfileRefreshInterval {
 		return nil
 	}
+	if settings.InterestProfileEdited {
+		return appendAIInterestProfileLines(store, user, userIntegrations, settings, now)
+	}
 	_, err = GenerateAIInterestProfile(store, user, userIntegrations, settings, now, false)
 	return err
+}
+
+// appendAIInterestProfileLines adds lines for patterns in recent feedback
+// that the edited profile does not state, and keeps every line of the user.
+func appendAIInterestProfileLines(store *storage.Storage, user *model.User, userIntegrations *model.Integration, settings *model.AISettings, now time.Time) error {
+	if !aiIntegrationComplete(userIntegrations) {
+		return nil
+	}
+	digest, err := recentAIFeedbackDigest(store, user.ID, settings, now, aiProfileMinLabels)
+	if err != nil || digest == "" {
+		return err
+	}
+	client := ai.NewClient(userIntegrations.AIProviderURL, userIntegrations.AIAPIKey, userIntegrations.AIModel)
+	additions, err := client.GenerateInterestProfileAdditions(digest, settings.InterestProfile, user.Language)
+	if err != nil {
+		return err
+	}
+	settings.InterestProfile, settings.InterestProfileAdded = mergeInterestProfileAdditions(settings.InterestProfile, additions)
+	// The date is set even without additions so the check runs weekly.
+	settings.InterestProfileGeneratedAt = &now
+	return store.UpdateAISettings(settings)
+}
+
+// mergeInterestProfileAdditions appends the additions that are not already
+// lines of the profile. Every line of the profile is kept unchanged. It
+// returns the merged profile and the lines actually added.
+func mergeInterestProfileAdditions(profile string, additions []string) (string, string) {
+	existing := map[string]bool{}
+	for _, line := range strings.Split(profile, "\n") {
+		existing[strings.TrimSpace(line)] = true
+	}
+	var added []string
+	for _, line := range additions {
+		if !existing[line] {
+			existing[line] = true
+			added = append(added, line)
+		}
+	}
+	if len(added) == 0 {
+		return profile, ""
+	}
+	return strings.TrimSpace(profile + "\n" + strings.Join(added, "\n")), strings.Join(added, "\n")
+}
+
+// recentAIFeedbackDigest summarizes the feedback of the last 90 days, or
+// returns "" when there are fewer than minimumLabels labels.
+func recentAIFeedbackDigest(store *storage.Storage, userID int64, settings *model.AISettings, now time.Time, minimumLabels int) (string, error) {
+	events, err := store.AIFeedbackEvents(userID, now.Add(-90*24*time.Hour))
+	if err != nil {
+		return "", err
+	}
+	feedbackEvents := make([]airanking.FeedbackEvent, 0, len(events))
+	for _, event := range events {
+		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
+	}
+	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
+	if len(labels) < minimumLabels {
+		return "", nil
+	}
+	return buildAIFeedbackDigest(store, userID, labels, settings)
 }
 
 // GenerateAIInterestProfile summarizes recent feedback with the LLM and
@@ -157,24 +228,19 @@ func GenerateAIInterestProfile(store *storage.Storage, user *model.User, userInt
 	if !aiIntegrationComplete(userIntegrations) {
 		return "", fmt.Errorf("AI integration is disabled or incomplete")
 	}
-	events, err := store.AIFeedbackEvents(user.ID, now.Add(-90*24*time.Hour))
-	if err != nil {
-		return "", err
+	minimumLabels := aiProfileMinLabels
+	if force {
+		minimumLabels = 1
 	}
-	feedbackEvents := make([]airanking.FeedbackEvent, 0, len(events))
-	for _, event := range events {
-		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
-	}
-	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
-	if len(labels) < aiProfileMinLabels && !force {
-		return "", nil
-	}
-	digest, err := buildAIFeedbackDigest(store, user.ID, labels, settings)
+	digest, err := recentAIFeedbackDigest(store, user.ID, settings, now, minimumLabels)
 	if err != nil {
 		return "", err
 	}
 	if digest == "" {
-		return "", fmt.Errorf("no feedback yet")
+		if force {
+			return "", fmt.Errorf("no feedback yet")
+		}
+		return "", nil
 	}
 	client := ai.NewClient(userIntegrations.AIProviderURL, userIntegrations.AIAPIKey, userIntegrations.AIModel)
 	profile, err := client.GenerateInterestProfile(digest, settings.InterestProfile, user.Language)
@@ -184,6 +250,7 @@ func GenerateAIInterestProfile(store *storage.Storage, user *model.User, userInt
 	settings.InterestProfile = strings.TrimSpace(profile)
 	settings.InterestProfileGeneratedAt = &now
 	settings.InterestProfileEdited = false
+	settings.InterestProfileAdded = ""
 	return settings.InterestProfile, store.UpdateAISettings(settings)
 }
 
@@ -221,5 +288,5 @@ func buildAIFeedbackDigest(store *storage.Storage, userID int64, labels []airank
 	if len(rejected) == 0 && len(wanted) == 0 {
 		return "", nil
 	}
-	return "Rejected articles:\n" + strings.Join(rejected, "\n") + "\n\nWanted articles (opened, starred or unfolded):\n" + strings.Join(wanted, "\n"), nil
+	return "Rejected articles:\n" + strings.Join(rejected, "\n") + "\n\nWanted articles (marked as wanted, opened, starred or unfolded):\n" + strings.Join(wanted, "\n"), nil
 }

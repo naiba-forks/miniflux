@@ -40,12 +40,10 @@
 {{ with . }}
 <div class="item-ai-reasons initially-hidden" role="group" aria-label="{{ t "ai.thumb_down_reason" }}">
     <span class="item-ai-muted">{{ t "ai.thumb_down_reason" }}</span>
-    <button type="button" data-ai-reason="clickbait">{{ t "ai.reason.clickbait" }}</button>
-    <button type="button" data-ai-reason="poor_writing">{{ t "ai.reason.poor_writing" }}</button>
-    <button type="button" data-ai-reason="duplicate">{{ t "ai.reason.duplicate" }}</button>
-    <button type="button" data-ai-reason="promotional">{{ t "ai.reason.promotional" }}</button>
     <button type="button" data-ai-reason="not_interested">{{ t "ai.reason.not_interested" }}</button>
-    <button type="button" data-ai-reason="unanswered_question">{{ t "ai.reason.unanswered_question" }}</button>
+    <button type="button" data-ai-reason="low_quality">{{ t "ai.reason.low_quality" }}</button>
+    <button type="button" data-ai-reason="promotional">{{ t "ai.reason.promotional" }}</button>
+    <button type="button" data-ai-reason="duplicate">{{ t "ai.reason.duplicate" }}</button>
 </div>
 {{ end }}
 {{ end }}

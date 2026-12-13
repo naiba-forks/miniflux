@@ -188,6 +188,8 @@ func applyAISettingsForm(r *http.Request, settings *model.AISettings) error {
 	if profile != settings.InterestProfile {
 		settings.InterestProfile = profile
 		settings.InterestProfileEdited = true
+		// The user reviewed the profile, including the added lines.
+		settings.InterestProfileAdded = ""
 	}
 	if settings.FoldThreshold, err = parseFloat("fold_threshold", 0.05, 0.99); err != nil {
 		return err

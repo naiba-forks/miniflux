@@ -1718,6 +1718,15 @@ footer .elevator {
     color: var(--alert-error-color);
 }
 
+.item-meta-icons-ai-feedback button[data-ai-thumb-up][aria-pressed="true"] {
+    color: var(--alert-success-color);
+}
+
+.ai-profile-added {
+    white-space: pre-wrap;
+    font-size: 0.9em;
+}
+
 /* Folded, pending and failed entries below a list. */
 .ai-list-section {
     margin-top: 20px;

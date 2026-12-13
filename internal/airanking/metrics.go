@@ -13,6 +13,7 @@ import (
 type MetricEvent struct {
 	EntryID     int64
 	Type        string
+	Reason      string
 	Folded      bool
 	Exploration bool
 }
@@ -29,12 +30,22 @@ type WeeklyMetrics struct {
 	ExplorationHits  int            `json:"exploration_hits"`
 	ExplorationRate  float64        `json:"exploration_rate"`
 	ThumbDownReasons map[string]int `json:"thumb_down_reasons"`
+	// RankingAUC is the probability that a displayed article the user
+	// rejected had a higher P(reject) than one the user kept. 0.5 is a
+	// random ranking. It is valid only when RankingAUCAvailable is true.
+	RankingAUC          float64 `json:"ranking_auc"`
+	RankingAUCAvailable bool    `json:"ranking_auc_available"`
 }
+
+// Minimum rejected and kept articles before the AUC is shown; fewer make
+// it swing from one article to the next.
+const rankingAUCMinimumPerClass = 5
 
 // ComputeWeeklyMetrics derives the metrics from one period of events.
 // Leak rate: share of displayed (not folded) articles that got 👎.
 // False fold rate: share of reviewed folded articles the user corrected.
-func ComputeWeeklyMetrics(events []MetricEvent, reasons []string) WeeklyMetrics {
+// pReject holds the P(reject) frozen when each article was displayed.
+func ComputeWeeklyMetrics(events []MetricEvent, reasons []string, pReject map[int64]float64) WeeklyMetrics {
 	visible := map[int64]bool{}
 	visibleRejected := map[int64]bool{}
 	foldedReviewed := map[int64]bool{}
@@ -52,12 +63,19 @@ func ComputeWeeklyMetrics(events []MetricEvent, reasons []string) WeeklyMetrics 
 			if event.Exploration {
 				exploration[event.EntryID] = true
 			}
+		case EventThumbUp:
+			if !event.Folded {
+				visible[event.EntryID] = true
+			}
 		case EventThumbDown:
 			if event.Folded {
 				foldedReviewed[event.EntryID] = true
 			} else {
 				visible[event.EntryID] = true
-				visibleRejected[event.EntryID] = true
+				// A duplicate was not a wrong ranking decision.
+				if event.Reason != ReasonDuplicate {
+					visibleRejected[event.EntryID] = true
+				}
 			}
 			if event.Exploration {
 				exploration[event.EntryID] = true
@@ -83,7 +101,36 @@ func ComputeWeeklyMetrics(events []MetricEvent, reasons []string) WeeklyMetrics 
 	for _, reason := range reasons {
 		metrics.ThumbDownReasons[reason]++
 	}
+	var rejectedScores, keptScores []float64
+	for entryID := range visible {
+		p, ok := pReject[entryID]
+		switch {
+		case !ok:
+		case visibleRejected[entryID]:
+			rejectedScores = append(rejectedScores, p)
+		default:
+			keptScores = append(keptScores, p)
+		}
+	}
+	if len(rejectedScores) >= rankingAUCMinimumPerClass && len(keptScores) >= rankingAUCMinimumPerClass {
+		metrics.RankingAUC = RankingAUC(rejectedScores, keptScores)
+		metrics.RankingAUCAvailable = true
+	}
 	return metrics
+}
+
+// RankingAUC returns the share of (rejected, kept) pairs ranked correctly,
+// counting ties as half. Both lists must be non-empty.
+func RankingAUC(rejectedScores, keptScores []float64) float64 {
+	sorted := append([]float64(nil), keptScores...)
+	sort.Float64s(sorted)
+	correct := 0.0
+	for _, score := range rejectedScores {
+		below := sort.SearchFloat64s(sorted, score)
+		tied := sort.Search(len(sorted), func(i int) bool { return sorted[i] > score }) - below
+		correct += float64(below) + float64(tied)/2
+	}
+	return correct / float64(len(rejectedScores)*len(keptScores))
 }
 
 func ratio(numerator, denominator int) float64 {

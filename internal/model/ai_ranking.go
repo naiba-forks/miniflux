@@ -30,6 +30,9 @@ type AISettings struct {
 	InterestProfile            string
 	InterestProfileGeneratedAt *time.Time
 	InterestProfileEdited      bool
+	// InterestProfileAdded holds the lines the last automatic update added
+	// to a profile the user edited, so the user can review them.
+	InterestProfileAdded string
 }
 
 // DefaultAISettings returns the defaults confirmed in the design document.
@@ -123,6 +126,7 @@ type EntryAIInsight struct {
 	WatchMatches   []AIWatchMatch
 	ThumbedDown    bool
 	ThumbReason    string
+	ThumbedUp      bool
 }
 
 // FoldReasonFeatures returns the features of the two strongest reasons

@@ -144,7 +144,7 @@ func TestBuildLabelsRules(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	events := []FeedbackEvent{
 		{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: base},
-		{EntryID: 1, Type: EventThumbDown, Reason: "clickbait", CreatedAt: base.Add(time.Minute)},
+		{EntryID: 1, Type: EventThumbDown, Reason: ReasonLowQuality, CreatedAt: base.Add(time.Minute)},
 		{EntryID: 2, Type: EventThumbDown, CreatedAt: base},
 		{EntryID: 2, Type: EventThumbDownRevoked, CreatedAt: base.Add(time.Minute)},
 		{EntryID: 2, Type: EventSeenMarkedRead, CreatedAt: base.Add(2 * time.Minute)},
@@ -162,7 +162,7 @@ func TestBuildLabelsRules(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("expected labels for entries 1-3 only, got %+v", labels)
 	}
-	if got[1].Y != 1 || got[1].Weight != 1 || got[1].Reason != "clickbait" {
+	if got[1].Y != 1 || got[1].Weight != 1 || got[1].Reason != ReasonLowQuality {
 		t.Errorf("thumb-down must win over seen: %+v", got[1])
 	}
 	if got[2].Y != 0 || got[2].Weight != 0.3 {
@@ -289,8 +289,8 @@ func TestQuestionContentTypeAndReason(t *testing.T) {
 	if !found {
 		t.Fatal("type_question feature must be set for questions")
 	}
-	if !IsValidReason(EventThumbDown, "unanswered_question") {
-		t.Fatal("unanswered_question must be a valid thumb-down reason")
+	if IsValidReason(EventThumbDown, "unanswered_question") {
+		t.Fatal("unanswered_question was merged into not_interested and must be rejected")
 	}
 	stored := &Model{Version: 2, Names: FeatureNames[:len(FeatureNames)-1], Mean: make([]float64, len(FeatureNames)-1), Precision: make([]float64, len(FeatureNames)-1)}
 	for i := range stored.Precision {
@@ -370,5 +370,103 @@ func TestKeepWatchMatchesDropsUnknownAndDuplicates(t *testing.T) {
 	a.KeepWatchMatches(map[int64]bool{1: true, 2: true})
 	if len(a.WatchMatches) != 1 || a.WatchMatches[0].WatchID != 1 || a.WatchMatches[0].Reason != "ok" {
 		t.Fatalf("unexpected matches %+v", a.WatchMatches)
+	}
+}
+
+func TestThumbUpIsAStrongNegativeAndExcludesThumbDown(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	events := []FeedbackEvent{
+		{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: base},
+		{EntryID: 1, Type: EventThumbUp, CreatedAt: base.Add(time.Minute)},
+		{EntryID: 2, Type: EventThumbDown, Reason: ReasonNotInterested, CreatedAt: base},
+		{EntryID: 2, Type: EventThumbUp, CreatedAt: base.Add(time.Minute)},
+		{EntryID: 3, Type: EventThumbUp, CreatedAt: base},
+		{EntryID: 3, Type: EventThumbDown, Reason: ReasonPromotional, CreatedAt: base.Add(time.Minute)},
+		{EntryID: 4, Type: EventThumbUp, CreatedAt: base},
+		{EntryID: 4, Type: EventThumbUpRevoked, CreatedAt: base.Add(time.Minute)},
+		{EntryID: 4, Type: EventSeenMarkedRead, CreatedAt: base.Add(2 * time.Minute)},
+	}
+	got := map[int64]Label{}
+	for _, label := range BuildLabels(events, 0.3) {
+		got[label.EntryID] = label
+	}
+	if got[1].Y != 0 || got[1].Weight != 1 || !got[1].Time.Equal(base.Add(time.Minute)) {
+		t.Errorf("👍 must be a strong negative over seen: %+v", got[1])
+	}
+	if got[2].Y != 0 || got[2].Weight != 1 || got[2].Reason != "" {
+		t.Errorf("a later 👍 must replace an earlier 👎: %+v", got[2])
+	}
+	if got[3].Y != 1 || got[3].Reason != ReasonPromotional {
+		t.Errorf("a later 👎 must replace an earlier 👍: %+v", got[3])
+	}
+	if got[4].Y != 0 || got[4].Weight != 0.3 {
+		t.Errorf("a revoked 👍 falls back to the weak negative: %+v", got[4])
+	}
+}
+
+func TestDuplicateThumbDownIsNotALabel(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	events := []FeedbackEvent{
+		{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: base},
+		{EntryID: 1, Type: EventThumbDown, Reason: ReasonDuplicate, CreatedAt: base.Add(time.Minute)},
+		{EntryID: 2, Type: EventThumbDown, CreatedAt: base},
+		{EntryID: 2, Type: EventThumbDown, Reason: ReasonDuplicate, CreatedAt: base.Add(time.Minute)},
+		{EntryID: 2, Type: EventThumbDown, Reason: ReasonNotInterested, CreatedAt: base.Add(2 * time.Minute)},
+	}
+	got := map[int64]Label{}
+	for _, label := range BuildLabels(events, 0.3) {
+		got[label.EntryID] = label
+	}
+	if _, labeled := got[1]; labeled {
+		t.Errorf("a duplicate 👎 must produce no label, got %+v", got[1])
+	}
+	if got[2].Y != 1 || got[2].Reason != ReasonNotInterested {
+		t.Errorf("changing the reason away from duplicate restores the 👎 label: %+v", got[2])
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected one label, got %+v", got)
+	}
+}
+
+func TestRankingAUCCountsCorrectPairsAndTies(t *testing.T) {
+	if got := RankingAUC([]float64{0.9, 0.8}, []float64{0.1, 0.2}); got != 1 {
+		t.Errorf("perfect ranking AUC = %v, want 1", got)
+	}
+	if got := RankingAUC([]float64{0.1}, []float64{0.9}); got != 0 {
+		t.Errorf("inverted ranking AUC = %v, want 0", got)
+	}
+	// 0.5 beats 0.2, ties 0.5 and loses to 0.7: (1 + 0.5 + 0) / 3.
+	if got := RankingAUC([]float64{0.5}, []float64{0.2, 0.5, 0.7}); math.Abs(got-0.5) > 1e-9 {
+		t.Errorf("AUC with a tie = %v, want 0.5", got)
+	}
+}
+
+func TestWeeklyMetricsRankingAUCAndDuplicates(t *testing.T) {
+	var events []MetricEvent
+	pReject := map[int64]float64{}
+	for id := int64(1); id <= 5; id++ {
+		events = append(events, MetricEvent{EntryID: id, Type: EventThumbDown, Reason: ReasonNotInterested})
+		pReject[id] = 0.8
+	}
+	for id := int64(11); id <= 14; id++ {
+		events = append(events, MetricEvent{EntryID: id, Type: EventSeenMarkedRead})
+		pReject[id] = 0.1
+	}
+	events = append(events, MetricEvent{EntryID: 15, Type: EventThumbUp})
+	pReject[15] = 0.2
+	// A duplicate report is displayed but not counted as a leak.
+	events = append(events, MetricEvent{EntryID: 21, Type: EventThumbDown, Reason: ReasonDuplicate})
+	pReject[21] = 0.05
+	metrics := ComputeWeeklyMetrics(events, nil, pReject)
+	if metrics.VisibleSeen != 11 || metrics.VisibleRejected != 5 {
+		t.Fatalf("visible = %d rejected = %d, want 11 and 5", metrics.VisibleSeen, metrics.VisibleRejected)
+	}
+	if !metrics.RankingAUCAvailable || metrics.RankingAUC != 1 {
+		t.Fatalf("ranking AUC = %v available = %v, want 1 and true", metrics.RankingAUC, metrics.RankingAUCAvailable)
+	}
+
+	few := ComputeWeeklyMetrics(events[:7], nil, pReject)
+	if few.RankingAUCAvailable {
+		t.Fatal("the AUC needs at least five rejected and five kept articles")
 	}
 }

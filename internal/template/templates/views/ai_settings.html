@@ -100,6 +100,10 @@
         {{ if .settings.InterestProfileGeneratedAt }}
         <p class="form-help">{{ t "page.ai_settings.profile_generated_at" (.settings.InterestProfileGeneratedAt.Format "2006-01-02 15:04") }}{{ if .settings.InterestProfileEdited }} · {{ t "page.ai_settings.profile_edited" }}{{ end }}</p>
         {{ end }}
+        {{ if .settings.InterestProfileAdded }}
+        <p class="form-help">{{ t "page.ai_settings.profile_added" }}</p>
+        <pre class="ai-profile-added">{{ .settings.InterestProfileAdded }}</pre>
+        {{ end }}
         <div class="buttons">
             <button type="submit" class="button button-primary" data-label-loading="{{ t "form.submit.saving" }}">{{ t "action.update" }}</button>
             <button type="button" class="button" id="ai-profile-regenerate"
@@ -208,6 +212,7 @@
         <div><dt title="{{ t "page.ai_settings.leak_rate_help" }}">{{ t "page.ai_settings.leak_rate" }}</dt><dd>{{ printf "%.1f" (aiPercent .LeakRate) }}% <small>({{ .VisibleRejected }}/{{ .VisibleSeen }})</small></dd></div>
         <div><dt title="{{ t "page.ai_settings.false_fold_rate_help" }}">{{ t "page.ai_settings.false_fold_rate" }}</dt><dd>{{ printf "%.1f" (aiPercent .FalseFoldRate) }}% <small>({{ .FoldCorrections }}/{{ .FoldedReviewed }})</small></dd></div>
         <div><dt>{{ t "page.ai_settings.exploration_rate" }}</dt><dd>{{ printf "%.1f" (aiPercent .ExplorationRate) }}% <small>({{ .ExplorationHits }}/{{ .ExplorationSeen }})</small></dd></div>
+        <div><dt title="{{ t "page.ai_settings.ranking_auc_help" }}">{{ t "page.ai_settings.ranking_auc" }}</dt><dd>{{ if .RankingAUCAvailable }}{{ printf "%.2f" .RankingAUC }}{{ else }}<small>{{ t "page.ai_settings.ranking_auc_insufficient" }}</small>{{ end }}</dd></div>
     </dl>
     {{ if .ThumbDownReasons }}
     <p class="form-help">{{ t "page.ai_settings.reasons" }}: {{ range $reason, $count := .ThumbDownReasons }}{{ t (printf "ai.reason.%s" $reason) }} × {{ $count }}; {{ end }}</p>

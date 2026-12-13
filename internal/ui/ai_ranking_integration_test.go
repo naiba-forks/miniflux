@@ -239,16 +239,24 @@ func TestAIFeedbackEndpointValidatesEvents(t *testing.T) {
 	fixture := servertest.NewAIFixture(t)
 	client := login(t, fixture)
 
-	status, body := client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r1", "entry_id": fixture.ID("Normal two"), "event_type": "thumb_down", "reason": "clickbait"}})
+	status, body := client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r1", "entry_id": fixture.ID("Normal two"), "event_type": "thumb_down", "reason": "low_quality"}})
 	if status != http.StatusOK || !strings.Contains(body, `"inserted":1`) {
 		t.Fatalf("thumb-down rejected: %d %s", status, body)
 	}
-	status, body = client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r1", "entry_id": fixture.ID("Normal two"), "event_type": "thumb_down", "reason": "clickbait"}})
+	status, body = client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r1", "entry_id": fixture.ID("Normal two"), "event_type": "thumb_down", "reason": "low_quality"}})
 	if status != http.StatusOK || !strings.Contains(body, `"inserted":0`) {
 		t.Fatalf("retry must be deduplicated: %d %s", status, body)
 	}
 	if status, _ := client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r2", "entry_id": fixture.ID("Normal two"), "event_type": "delete_everything"}}); status != http.StatusBadRequest {
 		t.Fatalf("unknown event types must be rejected, got %d", status)
+	}
+	// Reasons merged into "low quality" and "not interested" are rejected.
+	if status, _ := client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r2b", "entry_id": fixture.ID("Normal two"), "event_type": "thumb_down", "reason": "unanswered_question"}}); status != http.StatusBadRequest {
+		t.Fatalf("removed reasons must be rejected, got %d", status)
+	}
+	status, body = client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r4", "entry_id": fixture.ID("Normal one"), "event_type": "thumb_up"}})
+	if status != http.StatusOK || !strings.Contains(body, `"inserted":1`) {
+		t.Fatalf("thumb-up rejected: %d %s", status, body)
 	}
 	other := servertest.NewAIFixture(t)
 	status, body = client.postJSON("/ai-feedback", []map[string]any{{"request_id": "r3", "entry_id": other.ID("Normal two"), "event_type": "thumb_down"}})
@@ -259,6 +267,20 @@ func TestAIFeedbackEndpointValidatesEvents(t *testing.T) {
 	digest := client.get("/ai-digest")
 	if !strings.Contains(digest, fmt.Sprintf(`data-ai-thumb-down="%d"`+"\n"+`                data-ai-event="thumb_down"`+"\n"+`                aria-pressed="true"`, fixture.ID("Normal two"))) {
 		t.Error("the recorded thumb-down must be shown as active")
+	}
+	if !strings.Contains(digest, fmt.Sprintf(`data-ai-thumb-up="%d"`+"\n"+`                aria-pressed="true"`, fixture.ID("Normal one"))) {
+		t.Error("the recorded thumb-up must be shown as active")
+	}
+	if strings.Contains(digest, fmt.Sprintf(`data-ai-thumb-up="%d"`+"\n"+`                aria-pressed="true"`, fixture.ID("Normal two"))) {
+		t.Error("an entry with a thumb-down must not show an active thumb-up")
+	}
+	for _, reason := range []string{"not_interested", "low_quality", "promotional", "duplicate"} {
+		if !strings.Contains(digest, `data-ai-reason="`+reason+`"`) {
+			t.Errorf("the reason picker is missing %q", reason)
+		}
+	}
+	if strings.Contains(digest, `data-ai-reason="clickbait"`) {
+		t.Error("the reason picker must not offer merged reasons")
 	}
 }
 
