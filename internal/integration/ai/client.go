@@ -145,15 +145,8 @@ func (c *Client) chatWithModel(modelName, systemPrompt, userMessage string, time
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+c.apiKey)
 
-	// Use system proxy settings (HTTP_PROXY, HTTPS_PROXY, NO_PROXY env vars).
-	httpClient := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-		},
-	}
-
-	response, err := httpClient.Do(request)
+	// The shared transport reuses connections; see providerTransport.
+	response, err := newProviderHTTPClient(timeout).Do(request)
 	if err != nil {
 		return "", fmt.Errorf("ai: unable to send request: %v", err)
 	}

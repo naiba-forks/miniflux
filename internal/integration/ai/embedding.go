@@ -63,8 +63,8 @@ func (c *EmbeddingClient) Embed(text string) ([]float32, error) {
 
 	// The embedding service runs on the compose network; environment
 	// proxies still apply for remote providers (NO_PROXY can exclude it).
-	httpClient := &http.Client{Timeout: embeddingClientTimeout, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
-	response, err := httpClient.Do(request)
+	// The shared transport reuses connections; see providerTransport.
+	response, err := newProviderHTTPClient(embeddingClientTimeout).Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("embedding: unable to send request: %v", err)
 	}
