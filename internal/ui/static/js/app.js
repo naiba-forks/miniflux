@@ -1654,9 +1654,11 @@ function buildAISeenContext(items, source = "page") {
         source: source,
         request_id: aiRequestID(),
         page: container.dataset.aiPage,
-        folded_entry_ids: single ? [] : ids("[data-ai-folded-id]", "data-ai-folded-id"),
+        // A single review must include just this folded ID. Sending all IDs
+        // would record the rest of the page as reviewed too.
+        folded_entry_ids: single ? items.filter(item => item.dataset.aiFoldedId).map(item => Number(item.dataset.aiFoldedId)) : ids("[data-ai-folded-id]", "data-ai-folded-id"),
         // The folded review page shows every folded entry (no <details>).
-        folded_expanded: !single && Boolean(foldedSection) && foldedSection.open !== false,
+        folded_expanded: Boolean(foldedSection) && foldedSection.open !== false,
         failed_entry_ids: single ? [] : ids("[data-ai-failed-id]", "data-ai-failed-id"),
         cluster_member_ids: single || !clusterMembers ? [] : clusterMembers.dataset.aiClusterMembers.split(",").map((id) => parseInt(id, 10)).filter((id) => id > 0),
         exploration_entry_ids: items.filter((item) => item.dataset.aiExploration).map((item) => parseInt(item.dataset.id, 10)),
@@ -1818,7 +1820,7 @@ function initializeAIRankingHandlers() {
         }).catch((error) => showToastNotification("read", error.message));
     });
 
-    // Opening an article from an AI-ranked list is a strong "wanted" signal.
+    // Opening an article is an implicit preference.
     const recordOpened = (event) => {
         const item = event.target.closest(".items[data-ai-page] .item[data-ai-entry]");
         if (!item) return;
@@ -1890,7 +1892,7 @@ function initializeAISettingsPage() {
 
     bindAIAsyncButton("ai-profile-regenerate", "ai-profile-result", async (button) => {
         const data = await postAIJSON(button.dataset.url, {});
-        document.getElementById("ai-interest-profile").value = data.profile;
+        document.getElementById("ai-learned-profile").value = data.profile;
         return "✓";
     });
 

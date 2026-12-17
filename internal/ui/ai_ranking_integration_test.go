@@ -293,7 +293,7 @@ func TestAISettingsSaveAndPushTest(t *testing.T) {
 		"fold_threshold": {"0.7"}, "weak_negative_weight": {"0.2"}, "decay_half_life_days": {"30"},
 		"daily_exploration_limit": {"3"}, "dedup_threshold": {"0.9"}, "dedup_window_hours": {"24"},
 		"auto_read_folded_days": {"0"}, "push_daily_limit": {"5"}, "push_quiet_start": {"23"}, "push_quiet_end": {"7"},
-		"push_channel_gotify": {"1"}, "interest_profile": {"Go and databases"},
+		"push_channel_gotify": {"1"}, "interest_profile": {"Go and databases"}, "learned_interest_profile": {"Release notes"},
 		"ai_enabled": {"1"}, "ai_provider_url": {"http://llm.example/v1"}, "ai_model": {"other-model"}, "ai_api_key": {""},
 	}
 	if status, _ := client.postForm("/ai-settings", values); status >= 400 {
@@ -303,7 +303,7 @@ func TestAISettingsSaveAndPushTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.FoldThreshold < 0.69 || settings.FoldThreshold > 0.71 || settings.InterestProfile != "Go and databases" || !settings.InterestProfileEdited || settings.PushQuietStart != 23 || settings.DecayHalfLifeDays != 30 {
+	if settings.FoldThreshold < 0.69 || settings.FoldThreshold > 0.71 || settings.InterestProfile != "Go and databases" || settings.LearnedInterestProfile != "Release notes" || settings.InterestProfileGeneratedAt == nil || !settings.InterestProfileEdited || settings.PushQuietStart != 23 || settings.DecayHalfLifeDays != 30 {
 		t.Fatalf("settings not saved: %+v", settings)
 	}
 
@@ -312,6 +312,18 @@ func TestAISettingsSaveAndPushTest(t *testing.T) {
 		t.Fatalf("the provider must be saved and an empty key field must keep the stored key: %q %q %q", provider.AIProviderURL, provider.AIModel, provider.AIAPIKey)
 	}
 
+	page := client.get("/ai-settings")
+	if !strings.Contains(page, `id="ai-learned-profile"`) || !strings.Contains(page, "Release notes") || strings.Contains(page, "%!") || !strings.Contains(page, "Pre-analysis comparison") {
+		t.Error("missing or malformed profile/comparison")
+	}
+	values.Set("learned_interest_profile", "")
+	if status, _ := client.postForm("/ai-settings", values); status >= 400 {
+		t.Fatal(status)
+	}
+	after, err := fixture.Store.AISettings(fixture.User.ID)
+	if err != nil || after.LearnedInterestProfile != "" || after.InterestProfile != "Go and databases" {
+		t.Fatal("deleting generated profile affected manual text", err)
+	}
 	values.Set("fold_threshold", "5")
 	client.postForm("/ai-settings", values)
 	settings, _ = fixture.Store.AISettings(fixture.User.ID)
@@ -452,5 +464,21 @@ func TestAIFoldedReviewListsEveryFoldedEntryBorderlineFirst(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].EntryID != reviewed || events[0].Context["folded"] != true {
 		t.Fatalf("the reviewed entry must be one seen folded event, got %+v", events)
+	}
+}
+
+func TestFoldedReviewSingleReadIsNotTrainingFeedback(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	id := f.ID("Junk buy now")
+	f.FoldEntry(t, "Junk buy now", 0.95)
+	c := login(t, f)
+	c.get("/ai-folded")
+	code, body := c.postJSON("/entry/status", map[string]any{"entry_ids": []int64{id}, "status": "read", "ai_seen": map[string]any{"source": "single", "request_id": "review-single", "page": "ai-folded", "folded_entry_ids": []int64{}, "folded_expanded": false}})
+	if code != 200 {
+		t.Fatal(code, body)
+	}
+	ev, err := f.Store.AIFeedbackEvents(f.User.ID, time.Now().Add(-time.Hour))
+	if err != nil || len(ev) != 1 || ev[0].EntryID != id || ev[0].Context["folded"] != true {
+		t.Fatal(err, ev)
 	}
 }

@@ -183,13 +183,21 @@ func applyAISettingsForm(r *http.Request, settings *model.AISettings) error {
 	if len([]rune(profile)) > 4000 {
 		return errors.New("interest_profile")
 	}
-	// A manual change marks the profile as edited so the weekly
-	// regeneration does not overwrite it.
 	if profile != settings.InterestProfile {
 		settings.InterestProfile = profile
 		settings.InterestProfileEdited = true
-		// The user reviewed the profile, including the added lines.
-		settings.InterestProfileAdded = ""
+	}
+	if r.Form.Has("learned_interest_profile") {
+		learned := strings.TrimSpace(r.FormValue("learned_interest_profile"))
+		if len([]rune(learned)) > 4000 {
+			return errors.New("learned_interest_profile")
+		}
+		// A manually entered recent preference needs its own expiry clock.
+		if learned != "" && learned != settings.LearnedInterestProfile {
+			editedAt := time.Now()
+			settings.InterestProfileGeneratedAt = &editedAt
+		}
+		settings.LearnedInterestProfile = learned
 	}
 	if settings.FoldThreshold, err = parseFloat("fold_threshold", 0.05, 0.99); err != nil {
 		return err

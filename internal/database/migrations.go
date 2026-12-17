@@ -1948,4 +1948,29 @@ var migrations = [...]func(tx *sql.Tx) error{
 		`)
 		return err
 	},
+	func(tx *sql.Tx) (err error) {
+		// Only split an exact automatic suffix. Earlier manual edits have no
+		// provenance, so ambiguous text must remain under user control.
+		_, err = tx.Exec(`
+			ALTER TABLE ai_settings RENAME COLUMN interest_profile_added TO learned_interest_profile;
+			ALTER TABLE ai_settings ADD COLUMN profile_checked_at timestamptz;
+			UPDATE ai_settings SET learned_interest_profile=interest_profile, interest_profile=''
+			  WHERE NOT interest_profile_edited AND interest_profile_generated_at IS NOT NULL;
+			UPDATE ai_settings SET interest_profile=CASE
+			  WHEN interest_profile=learned_interest_profile THEN ''
+			  WHEN right(interest_profile,length(learned_interest_profile)+1)=E'\n'||learned_interest_profile
+			  THEN left(interest_profile,-length(learned_interest_profile)-1)
+			  ELSE interest_profile END,
+			  learned_interest_profile=CASE WHEN interest_profile=learned_interest_profile OR
+			  right(interest_profile,length(learned_interest_profile)+1)=E'\n'||learned_interest_profile
+			  THEN learned_interest_profile ELSE '' END
+			WHERE interest_profile_edited AND learned_interest_profile<>'';
+
+			ALTER TABLE entry_ai_analysis ADD COLUMN pre_analysis_reject real,
+			ADD COLUMN initial_reject real, ADD COLUMN initial_scored_at timestamptz,
+			ADD COLUMN initial_watch_match boolean, ADD COLUMN initial_watches_enabled boolean;
+			CREATE INDEX entry_ai_initial_scores ON entry_ai_analysis(user_id,initial_scored_at) WHERE pre_analysis_reject IS NOT NULL;
+		`)
+		return err
+	},
 }

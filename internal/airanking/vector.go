@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
-	"sort"
 	"time"
 )
 
@@ -79,6 +78,8 @@ type LabeledNeighbor struct {
 	Y          float64
 	Reason     string
 	Similarity float64
+	Weight     float64
+	Explicit   bool
 }
 
 // Retrieval limits.
@@ -88,39 +89,55 @@ const (
 	promptExampleCount    = 8
 )
 
-// FindNeighbors returns neighbor statistics and the most similar labeled
-// articles (for prompt examples), excluding the article itself.
+// FindNeighbors retains only the best votes and the best explicit examples.
+// A large page of weak reads must never crowd out all explicit judgments.
 func FindNeighbors(entryID int64, vector []float32, labeled []LabeledNeighbor) (NeighborStats, []LabeledNeighbor) {
-	candidates := make([]LabeledNeighbor, 0, len(labeled))
-	for _, neighbor := range labeled {
-		if neighbor.EntryID == entryID {
+	var votes [neighborCount]LabeledNeighbor
+	var examples [promptExampleCount]LabeledNeighbor
+	nv, ne := 0, 0
+	for _, n := range labeled {
+		if n.EntryID == entryID || n.Weight <= 0 {
 			continue
 		}
-		similarity := Similarity(vector, neighbor.Vector)
-		if similarity < neighborMinSimilarity {
+		n.Similarity = Similarity(vector, n.Vector)
+		if n.Similarity < neighborMinSimilarity {
 			continue
 		}
-		neighbor.Similarity = similarity
-		candidates = append(candidates, neighbor)
+		// A complaint about quality or advertising is not a topic veto.
+		if n.Reason != ReasonLowQuality && n.Reason != ReasonPromotional {
+			nv = insertNeighbor(votes[:], nv, n)
+		}
+		if n.Explicit {
+			ne = insertNeighbor(examples[:], ne, n)
+		}
 	}
-	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].Similarity > candidates[j].Similarity })
-	if len(candidates) > neighborCount {
-		candidates = candidates[:neighborCount]
-	}
-
 	var stats NeighborStats
-	for _, neighbor := range candidates {
-		stats.WeightedTotal += neighbor.Similarity
-		stats.WeightedRejects += neighbor.Similarity * neighbor.Y
-		if neighbor.Y >= 1 && neighbor.Similarity > stats.MaxRejectSimilarity {
-			stats.MaxRejectSimilarity = neighbor.Similarity
+	for _, n := range votes[:nv] {
+		w := n.Weight * n.Similarity
+		stats.WeightedTotal += w
+		stats.WeightedRejects += w * n.Y
+		if n.Y == 1 {
+			stats.MaxRejectSimilarity = max(stats.MaxRejectSimilarity, neighborMinSimilarity+n.Weight*(n.Similarity-neighborMinSimilarity))
 		}
 	}
-	examples := candidates
-	if len(examples) > promptExampleCount {
-		examples = examples[:promptExampleCount]
+	if ne == 0 {
+		return stats, nil
 	}
-	return stats, examples
+	return stats, examples[:ne]
+}
+
+// Lists are small and fixed-size. Avoid allocating and sorting all candidates.
+func insertNeighbor(best []LabeledNeighbor, count int, n LabeledNeighbor) int {
+	score := n.Similarity * n.Weight
+	i := count
+	for i > 0 && score > best[i-1].Similarity*best[i-1].Weight {
+		i--
+	}
+	if i < len(best) {
+		copy(best[i+1:], best[i:count])
+		best[i] = n
+	}
+	return min(count+1, len(best))
 }
 
 // ClusterCandidate is a recent article that a new article may join.

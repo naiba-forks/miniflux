@@ -30,9 +30,8 @@ type AISettings struct {
 	InterestProfile            string
 	InterestProfileGeneratedAt *time.Time
 	InterestProfileEdited      bool
-	// InterestProfileAdded holds the lines the last automatic update added
-	// to a profile the user edited, so the user can review them.
-	InterestProfileAdded string
+	LearnedInterestProfile     string
+	ProfileCheckedAt           *time.Time
 }
 
 // DefaultAISettings returns the defaults confirmed in the design document.
@@ -70,21 +69,23 @@ func (s *AISettings) PushChannelEnabled(channel string) bool {
 
 // EntryAIAnalysis is one row of entry_ai_analysis.
 type EntryAIAnalysis struct {
-	EntryID        int64
-	UserID         int64
-	Analysis       airanking.Analysis
-	LLMModel       string
-	Embedding      []float32
-	EmbeddingModel string
-	ClusterID      int64
-	PReject        float64
-	RankScore      float64
-	Folded         bool
-	FoldReasons    []airanking.Contribution
-	Exploration    bool
-	ModelVersion   int64
-	AnalyzedAt     time.Time
-	FrozenAt       *time.Time
+	EntryID           int64
+	UserID            int64
+	Analysis          airanking.Analysis
+	LLMModel          string
+	Embedding         []float32
+	EmbeddingModel    string
+	ClusterID         int64
+	PReject           float64
+	PreAnalysisReject *float64
+	WatchesEnabled    bool
+	RankScore         float64
+	Folded            bool
+	FoldReasons       []airanking.Contribution
+	Exploration       bool
+	ModelVersion      int64
+	AnalyzedAt        time.Time
+	FrozenAt          *time.Time
 }
 
 // AIClusterMember is another article of the same event cluster.
@@ -115,18 +116,20 @@ type AIWatchMatch struct {
 
 // EntryAIInsight is everything the list templates show for an article.
 type EntryAIInsight struct {
-	EntryID        int64
-	Analysis       airanking.Analysis
-	PReject        float64
-	Folded         bool
-	Exploration    bool
-	Reasons        []airanking.Contribution
-	ClusterID      int64
-	ClusterMembers []AIClusterMember
-	WatchMatches   []AIWatchMatch
-	ThumbedDown    bool
-	ThumbReason    string
-	ThumbedUp      bool
+	EntryID           int64
+	Analysis          airanking.Analysis
+	PReject           float64
+	PreAnalysisReject *float64
+	WatchesEnabled    bool
+	Folded            bool
+	Exploration       bool
+	Reasons           []airanking.Contribution
+	ClusterID         int64
+	ClusterMembers    []AIClusterMember
+	WatchMatches      []AIWatchMatch
+	ThumbedDown       bool
+	ThumbReason       string
+	ThumbedUp         bool
 }
 
 // FoldReasonFeatures returns the features of the two strongest reasons

@@ -14,6 +14,7 @@ import (
 // Model is a Bayesian logistic regression whose weight posterior is
 // approximated by an independent Gaussian per feature (mean, precision).
 type Model struct {
+	PreAnalysis          *Model    `json:"pre_analysis,omitempty"`
 	Version              int64     `json:"-"`
 	FeatureSchemaVersion int       `json:"feature_schema_version"`
 	Names                []string  `json:"names"`
@@ -23,9 +24,10 @@ type Model struct {
 
 // Sample is one labeled training example.
 type Sample struct {
-	X      []float64
-	Y      float64
-	Weight float64
+	preAnalysis []float64
+	X           []float64
+	Y           float64
+	Weight      float64
 }
 
 // Contribution is the share of one feature in the logit, used to explain
@@ -54,6 +56,9 @@ func NewColdStartModel() *Model {
 // Unknown or new features fall back to the cold start prior.
 func (m *Model) AlignToCurrentSchema() *Model {
 	prior := NewColdStartModel()
+	if m.PreAnalysis != nil && m.PreAnalysis.FeatureSchemaVersion == FeatureSchemaVersion {
+		prior.PreAnalysis = m.PreAnalysis.AlignToCurrentSchema()
+	}
 	if len(m.Names) != len(m.Mean) || len(m.Names) != len(m.Precision) {
 		prior.Version = m.Version
 		return prior
@@ -70,17 +75,6 @@ func (m *Model) AlignToCurrentSchema() *Model {
 	}
 	prior.Version = m.Version
 	return prior
-}
-
-// Clone returns a deep copy.
-func (m *Model) Clone() *Model {
-	return &Model{
-		Version:              m.Version,
-		FeatureSchemaVersion: m.FeatureSchemaVersion,
-		Names:                append([]string(nil), m.Names...),
-		Mean:                 append([]float64(nil), m.Mean...),
-		Precision:            append([]float64(nil), m.Precision...),
-	}
 }
 
 func dot(a, b []float64) float64 {
@@ -109,26 +103,26 @@ func (m *Model) PredictSampled(x []float64, seed uint64) float64 {
 	return sigmoid(z)
 }
 
-// UpdateOnline applies one Laplace update for a single labeled example:
-// one diagonal Newton step on the mean, then the precision gains the
-// curvature of the new observation.
-func (m *Model) UpdateOnline(x []float64, y, weight float64) {
-	if weight <= 0 {
-		return
+// FitRanking always starts at the prior. A changed judgment must replace
+// its old contribution, including its effect on other articles' features.
+func FitRanking(samples []Sample) (*Model, error) {
+	fitted, err := Fit(NewColdStartModel(), samples)
+	if err != nil {
+		return nil, err
 	}
-	p := m.Predict(x)
-	for i := range m.Mean {
-		if x[i] == 0 {
-			continue
+	if len(samples) == 0 {
+		return fitted, nil
+	}
+	before := make([]Sample, len(samples))
+	for i, sample := range samples {
+		before[i] = sample
+		before[i].X = sample.preAnalysis
+		if before[i].X == nil {
+			before[i].X = PreAnalysisFeatures(sample.X)
 		}
-		gradient := weight * (p - y) * x[i]
-		curvature := m.Precision[i] + weight*p*(1-p)*x[i]*x[i]
-		m.Mean[i] -= gradient / curvature
 	}
-	p = m.Predict(x)
-	for i := range m.Precision {
-		m.Precision[i] += weight * p * (1 - p) * x[i] * x[i]
-	}
+	fitted.PreAnalysis, err = Fit(NewColdStartModel(), before)
+	return fitted, err
 }
 
 // Fit computes the MAP weights from the prior and all samples with Newton's

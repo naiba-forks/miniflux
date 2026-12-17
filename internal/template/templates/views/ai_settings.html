@@ -96,13 +96,12 @@
     <fieldset id="ai-profile">
         <legend>{{ t "page.ai_settings.profile" }}</legend>
         <p class="form-help">{{ t "page.ai_settings.profile_help" }}</p>
-        <textarea name="interest_profile" id="ai-interest-profile" rows="8" maxlength="4000">{{ .settings.InterestProfile }}</textarea>
+        <label for="ai-interest-profile">{{ t "page.ai_settings.profile_manual" }}</label>
+        <textarea name="interest_profile" id="ai-interest-profile" rows="5" maxlength="4000">{{ .settings.InterestProfile }}</textarea>
+        <label for="ai-learned-profile">{{ t "page.ai_settings.profile_recent" }}</label>
+        <textarea name="learned_interest_profile" id="ai-learned-profile" rows="4" maxlength="4000">{{ .settings.LearnedInterestProfile }}</textarea>
         {{ if .settings.InterestProfileGeneratedAt }}
-        <p class="form-help">{{ t "page.ai_settings.profile_generated_at" (.settings.InterestProfileGeneratedAt.Format "2006-01-02 15:04") }}{{ if .settings.InterestProfileEdited }} · {{ t "page.ai_settings.profile_edited" }}{{ end }}</p>
-        {{ end }}
-        {{ if .settings.InterestProfileAdded }}
-        <p class="form-help">{{ t "page.ai_settings.profile_added" }}</p>
-        <pre class="ai-profile-added">{{ .settings.InterestProfileAdded }}</pre>
+        <p class="form-help">{{ t "page.ai_settings.profile_generated_at" (.settings.InterestProfileGeneratedAt.Format "2006-01-02 15:04") }}</p>
         {{ end }}
         <div class="buttons">
             <button type="submit" class="button button-primary" data-label-loading="{{ t "form.submit.saving" }}">{{ t "action.update" }}</button>
@@ -219,6 +218,15 @@
     {{ end }}
     {{ end }}
 
+    {{ with .report.Comparison }}
+    <details>
+        <summary>{{ t "page.ai_settings.comparison" }}</summary>
+        <p class="form-help">{{ t "page.ai_settings.comparison_help" }}</p>
+        <p>{{ t "page.ai_settings.comparison_counts" .Scored .ExplicitRejected .ExplicitWanted .Implicit .Unknown }}</p>
+        <p>{{ t "page.ai_settings.comparison_risk" .HighRisk .WatchMatches .Eligible .EligibleWanted .EligibleUnconfirmed }}</p>
+        <p>{{ if .AUCAvailable }}{{ t "page.ai_settings.comparison_auc" (printf "%.2f" .PreAnalysisAUC) (printf "%.2f" .FullAUC) }}{{ else }}{{ t "page.ai_settings.comparison_insufficient" }}{{ end }}</p>
+    </details>
+    {{ end }}
     <details>
         <summary>{{ t "page.ai_settings.feed_report" }}</summary>
         {{ if .report.Feeds }}

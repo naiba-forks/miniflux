@@ -25,7 +25,7 @@ func (s *Storage) AISettings(userID int64) (*model.AISettings, error) {
 			decay_half_life_days, daily_exploration_limit, dedup_threshold, dedup_window_hours,
 			auto_read_folded_days, push_channels, push_daily_limit, push_high_value_enabled,
 			push_quiet_start, push_quiet_end, interest_profile, interest_profile_generated_at, interest_profile_edited,
-			interest_profile_added
+			learned_interest_profile, profile_checked_at
 		FROM ai_settings WHERE user_id=$1
 	`, userID).Scan(
 		&settings.EmbeddingURL, &settings.EmbeddingModel, &settings.EmbeddingAPIKey, &settings.FoldThreshold,
@@ -33,7 +33,7 @@ func (s *Storage) AISettings(userID int64) (*model.AISettings, error) {
 		&settings.DedupThreshold, &settings.DedupWindowHours, &settings.AutoReadFoldedDays,
 		pq.Array(&settings.PushChannels), &settings.PushDailyLimit, &settings.PushHighValueEnabled,
 		&settings.PushQuietStart, &settings.PushQuietEnd, &settings.InterestProfile, &generatedAt,
-		&settings.InterestProfileEdited, &settings.InterestProfileAdded,
+		&settings.InterestProfileEdited, &settings.LearnedInterestProfile, &settings.ProfileCheckedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return settings, nil
@@ -57,7 +57,7 @@ func (s *Storage) UpdateAISettings(settings *model.AISettings) error {
 			weak_negative_weight, decay_half_life_days, daily_exploration_limit, dedup_threshold, dedup_window_hours,
 			auto_read_folded_days, push_channels, push_daily_limit, push_high_value_enabled,
 			push_quiet_start, push_quiet_end, interest_profile, interest_profile_generated_at, interest_profile_edited,
-			interest_profile_added, updated_at)
+			learned_interest_profile, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now())
 		ON CONFLICT (user_id) DO UPDATE SET
 			embedding_url=EXCLUDED.embedding_url, embedding_model=EXCLUDED.embedding_model,
@@ -70,15 +70,49 @@ func (s *Storage) UpdateAISettings(settings *model.AISettings) error {
 			push_quiet_start=EXCLUDED.push_quiet_start, push_quiet_end=EXCLUDED.push_quiet_end,
 			interest_profile=EXCLUDED.interest_profile, interest_profile_generated_at=EXCLUDED.interest_profile_generated_at,
 			interest_profile_edited=EXCLUDED.interest_profile_edited,
-			interest_profile_added=EXCLUDED.interest_profile_added, updated_at=now()
+			learned_interest_profile=EXCLUDED.learned_interest_profile, updated_at=now()
 	`, settings.UserID, settings.EmbeddingURL, settings.EmbeddingModel, settings.EmbeddingAPIKey, settings.FoldThreshold,
 		settings.WeakNegativeWeight, settings.DecayHalfLifeDays, settings.DailyExplorationLimit, settings.DedupThreshold,
 		settings.DedupWindowHours, settings.AutoReadFoldedDays, pq.Array(settings.PushChannels),
 		settings.PushDailyLimit, settings.PushHighValueEnabled, settings.PushQuietStart, settings.PushQuietEnd,
 		settings.InterestProfile, settings.InterestProfileGeneratedAt, settings.InterestProfileEdited,
-		settings.InterestProfileAdded)
+		settings.LearnedInterestProfile)
 	if err != nil {
 		return fmt.Errorf("store: unable to save AI settings: %v", err)
+	}
+	return nil
+}
+
+// ClaimAIProfileRefresh avoids retrying a failed provider every worker tick.
+func (s *Storage) ClaimAIProfileRefresh(userID int64, now time.Time) (bool, error) {
+	result, err := s.db.Exec(`
+		INSERT INTO ai_settings(user_id,profile_checked_at) VALUES ($1,$2)
+		ON CONFLICT(user_id) DO UPDATE SET profile_checked_at=EXCLUDED.profile_checked_at
+		WHERE ai_settings.profile_checked_at IS NULL OR ai_settings.profile_checked_at < $3`, userID, now, now.Add(-time.Hour))
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
+}
+
+// SaveLearnedInterestProfile cannot overwrite edits made while the model was running.
+func (s *Storage) SaveLearnedInterestProfile(settings *model.AISettings, profile string, now time.Time) error {
+	result, err := s.db.Exec(`
+		INSERT INTO ai_settings(user_id,learned_interest_profile,interest_profile_generated_at) VALUES($1,$2,$3)
+		ON CONFLICT(user_id) DO UPDATE SET learned_interest_profile=$2,interest_profile_generated_at=$3,updated_at=now()
+		WHERE ai_settings.interest_profile=$4 AND ai_settings.learned_interest_profile=$5
+			AND ai_settings.interest_profile_generated_at IS NOT DISTINCT FROM $6
+	`, settings.UserID, profile, now, settings.InterestProfile, settings.LearnedInterestProfile, settings.InterestProfileGeneratedAt)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("profile changed during generation")
 	}
 	return nil
 }
@@ -118,8 +152,10 @@ func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAna
 	if _, err := tx.Exec(`
 		INSERT INTO entry_ai_analysis (entry_id, user_id, analysis, analysis_schema_version, llm_model, embedding,
 			embedding_model, embedding_dims, cluster_id, p_reject, rank_score, folded, fold_reasons, exploration,
-			model_version, analyzed_at, scored_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,0),$10,$11,$12,$13,$14,$15,now(),now())
+			model_version, analyzed_at, scored_at, pre_analysis_reject, initial_reject, initial_scored_at,
+			initial_watch_match, initial_watches_enabled)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,0),$10,$11,$12,$13,$14,$15,now(),now(),$17,$10,now(),$18,$19)
+		-- Never rewrite the original comparison after feedback or a force refresh.
 		ON CONFLICT (entry_id) DO UPDATE SET
 			analysis=EXCLUDED.analysis, analysis_schema_version=EXCLUDED.analysis_schema_version,
 			llm_model=EXCLUDED.llm_model, embedding=EXCLUDED.embedding, embedding_model=EXCLUDED.embedding_model,
@@ -133,7 +169,7 @@ func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAna
 			frozen_at=CASE WHEN $16 THEN NULL ELSE entry_ai_analysis.frozen_at END
 	`, entry.ID, entry.UserID, analysisJSON, airanking.AnalysisSchemaVersion, result.LLMModel, embedding,
 		result.EmbeddingModel, len(result.Embedding), result.ClusterID, result.PReject, result.RankScore, result.Folded,
-		reasonsJSON, result.Exploration, result.ModelVersion, unfreeze); err != nil {
+		reasonsJSON, result.Exploration, result.ModelVersion, unfreeze, result.PreAnalysisReject, len(watchMatches) > 0, result.WatchesEnabled); err != nil {
 		return fmt.Errorf("store: unable to save AI analysis for entry #%d: %v", entry.ID, err)
 	}
 
@@ -164,7 +200,7 @@ func (s *Storage) EntryAIAnalyses(userID int64, entryIDs []int64) (map[int64]*mo
 	}
 	rows, err := s.db.Query(`
 		SELECT entry_id, analysis, llm_model, embedding_model, COALESCE(cluster_id, 0), p_reject, rank_score,
-			folded, fold_reasons, exploration, model_version, analyzed_at, frozen_at
+			folded, fold_reasons, exploration, model_version, analyzed_at, frozen_at, pre_analysis_reject, COALESCE(initial_watches_enabled, false)
 		FROM entry_ai_analysis WHERE user_id=$1 AND entry_id=ANY($2)
 	`, userID, pq.Array(entryIDs))
 	if err != nil {
@@ -177,7 +213,7 @@ func (s *Storage) EntryAIAnalyses(userID int64, entryIDs []int64) (map[int64]*mo
 		var frozenAt sql.NullTime
 		if err := rows.Scan(&row.EntryID, &analysisJSON, &row.LLMModel, &row.EmbeddingModel, &row.ClusterID,
 			&row.PReject, &row.RankScore, &row.Folded, &reasonsJSON, &row.Exploration, &row.ModelVersion,
-			&row.AnalyzedAt, &frozenAt); err != nil {
+			&row.AnalyzedAt, &frozenAt, &row.PreAnalysisReject, &row.WatchesEnabled); err != nil {
 			return nil, fmt.Errorf("store: unable to scan AI analysis: %v", err)
 		}
 		if err := json.Unmarshal(analysisJSON, &row.Analysis); err != nil {
@@ -228,22 +264,48 @@ func (s *Storage) UnfrozenUnreadAIEntries(userID int64, limit int) ([]int64, err
 	return ids, rows.Err()
 }
 
-// UpdateEntryAIDecision rewrites the ranking decision of an unfrozen entry.
-func (s *Storage) UpdateEntryAIDecision(userID, entryID int64, decision airanking.Decision, modelVersion int64) error {
-	reasonsJSON, err := json.Marshal(decision.Reasons)
+// UpdateEntryAIDecisions updates both scores in one statement. A display
+// between selection and this write must freeze the legacy score too.
+func (s *Storage) UpdateEntryAIDecisions(userID, modelVersion int64, decisions map[int64]airanking.Decision) error {
+	if len(decisions) == 0 {
+		return nil
+	}
+	type scoredEntry struct {
+		EntryID     int64                    `json:"entry_id"`
+		Reject      float64                  `json:"p_reject"`
+		Rank        float64                  `json:"rank_score"`
+		Folded      bool                     `json:"folded"`
+		Exploration bool                     `json:"exploration"`
+		Reasons     []airanking.Contribution `json:"reasons"`
+		Score       int                      `json:"score"`
+	}
+	batch := make([]scoredEntry, 0, len(decisions))
+	for id, d := range decisions {
+		batch = append(batch, scoredEntry{id, d.PReject, d.RankScore, d.Folded, d.Exploration, d.Reasons, d.DisplayScore()})
+	}
+	data, err := json.Marshal(batch)
 	if err != nil {
 		return err
 	}
 	_, err = s.db.Exec(`
-		UPDATE entry_ai_analysis SET p_reject=$1, rank_score=$2, folded=$3, fold_reasons=$4, exploration=$5,
-			model_version=$6, scored_at=now()
-		WHERE user_id=$7 AND entry_id=$8 AND frozen_at IS NULL
-	`, decision.PReject, decision.RankScore, decision.Folded, reasonsJSON, decision.Exploration, modelVersion, userID, entryID)
+		WITH decisions AS (
+			SELECT * FROM jsonb_to_recordset($1::jsonb) AS d(entry_id bigint, p_reject real, rank_score real,
+				folded boolean, exploration boolean, reasons jsonb, score int)
+		), rescored AS (
+			UPDATE entry_ai_analysis a SET p_reject=d.p_reject, rank_score=d.rank_score, folded=d.folded,
+				fold_reasons=COALESCE(d.reasons,'[]'::jsonb), exploration=d.exploration, model_version=$2, scored_at=now()
+			FROM decisions d WHERE a.user_id=$3 AND a.entry_id=d.entry_id AND a.frozen_at IS NULL
+				AND a.model_version <= $2
+				AND NOT EXISTS (SELECT 1 FROM entry_ai_watch_matches m WHERE m.entry_id=a.entry_id)
+			RETURNING a.entry_id, d.score
+		)
+		UPDATE entries e SET ai_score=r.score FROM rescored r
+		WHERE e.id=r.entry_id AND e.user_id=$3 AND e.ai_score IS DISTINCT FROM r.score
+	`, data, modelVersion, userID)
 	if err != nil {
-		return fmt.Errorf("store: unable to update AI decision for entry #%d: %v", entryID, err)
+		return fmt.Errorf("store: unable to rescore AI entries: %w", err)
 	}
-	_, err = s.db.Exec(`UPDATE entries SET ai_score=$1 WHERE id=$2 AND user_id=$3`, decision.DisplayScore(), entryID, userID)
-	return err
+	return nil
 }
 
 // CountAIExplorationsSince counts exploration decisions made since t.
@@ -358,11 +420,83 @@ type AIEntryTrainingRow struct {
 	Title          string
 	ContentLength  int
 	PublishedAt    time.Time
+	AnalyzedAt     time.Time
 	Analysis       airanking.Analysis
 	Embedding      []float32
 	ClusterID      int64
 	ClusterSize    int
 	Representative bool
+}
+
+// AIPredictionFacts reads only topic and feed evidence plus a bounded
+// set of reference embeddings. No article bodies or cluster counts are needed.
+func (s *Storage) AIPredictionFacts(userID int64, labels []airanking.Label, embeddingModel string) (map[int64]airanking.EntryFacts, error) {
+	facts := make(map[int64]airanking.EntryFacts, len(labels))
+	if len(labels) == 0 {
+		return facts, nil
+	}
+	ids := make([]int64, len(labels))
+	for i, l := range labels {
+		ids[i] = l.EntryID
+	}
+	rows, err := s.db.Query(`
+		SELECT a.entry_id, e.feed_id, a.analysis->'topics', a.embedding_model=$3 AND a.embedding IS NOT NULL
+		FROM entry_ai_analysis a JOIN entries e ON e.id=a.entry_id
+		WHERE a.user_id=$1 AND a.entry_id=ANY($2)
+	`, userID, pq.Array(ids), embeddingModel)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	available := make(map[int64]bool)
+	for rows.Next() {
+		var f airanking.EntryFacts
+		var topics []byte
+		var hasVector bool
+		if err := rows.Scan(&f.EntryID, &f.FeedID, &topics, &hasVector); err != nil {
+			return nil, err
+		}
+		if len(topics) > 0 {
+			if err := json.Unmarshal(topics, &f.Analysis.Topics); err != nil {
+				return nil, err
+			}
+		}
+		facts[f.EntryID] = f
+		if hasVector {
+			available[f.EntryID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(available) == 0 {
+		return facts, nil
+	}
+	references := airanking.PredictionReferenceIDs(labels, available)
+	vectors, err := s.db.Query(`
+		SELECT a.entry_id,e.title,a.embedding FROM entry_ai_analysis a JOIN entries e ON e.id=a.entry_id
+		WHERE a.user_id=$1 AND a.entry_id=ANY($2) AND a.embedding_model=$3
+	`, userID, pq.Array(references), embeddingModel)
+	if err != nil {
+		return nil, err
+	}
+	defer vectors.Close()
+	for vectors.Next() {
+		var id int64
+		var title string
+		var vector []byte
+		if err := vectors.Scan(&id, &title, &vector); err != nil {
+			return nil, err
+		}
+		f := facts[id]
+		f.Title = title
+		f.Vector, err = airanking.DecodeEmbedding(vector)
+		if err != nil {
+			return nil, err
+		}
+		facts[id] = f
+	}
+	return facts, vectors.Err()
 }
 
 // AIEntryTrainingRows loads analysis, feed and vector data for entries.
@@ -373,7 +507,7 @@ func (s *Storage) AIEntryTrainingRows(userID int64, entryIDs []int64, embeddingM
 		return result, nil
 	}
 	rows, err := s.db.Query(`
-		SELECT a.entry_id, e.feed_id, e.title, char_length(e.content), e.published_at, a.analysis,
+		SELECT a.entry_id, e.feed_id, e.title, char_length(e.content), e.published_at, a.analyzed_at, a.analysis,
 			CASE WHEN a.embedding_model=$3 THEN a.embedding END, COALESCE(a.cluster_id, 0),
 			COALESCE((SELECT count(*) FROM entry_ai_analysis m WHERE m.cluster_id=a.cluster_id), 1),
 			COALESCE((SELECT c.representative_entry_id=a.entry_id FROM entry_ai_clusters c WHERE c.id=a.cluster_id), true)
@@ -387,7 +521,7 @@ func (s *Storage) AIEntryTrainingRows(userID int64, entryIDs []int64, embeddingM
 	for rows.Next() {
 		row := &AIEntryTrainingRow{}
 		var analysisJSON, embedding []byte
-		if err := rows.Scan(&row.EntryID, &row.FeedID, &row.Title, &row.ContentLength, &row.PublishedAt, &analysisJSON,
+		if err := rows.Scan(&row.EntryID, &row.FeedID, &row.Title, &row.ContentLength, &row.PublishedAt, &row.AnalyzedAt, &analysisJSON,
 			&embedding, &row.ClusterID, &row.ClusterSize, &row.Representative); err != nil {
 			return nil, err
 		}

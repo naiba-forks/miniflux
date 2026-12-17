@@ -4,14 +4,17 @@
 package cli // import "miniflux.app/v2/internal/cli"
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"time"
 
 	"miniflux.app/v2/internal/config"
 	"miniflux.app/v2/internal/database"
+	"miniflux.app/v2/internal/integration"
 	"miniflux.app/v2/internal/proxyrotator"
 	"miniflux.app/v2/internal/storage"
 	"miniflux.app/v2/internal/ui/static"
@@ -55,6 +58,7 @@ func Parse() {
 		flagRefreshFeeds         bool
 		flagRunCleanupTasks      bool
 		flagExportUserFeeds      string
+		flagEvaluateRanking      string
 	)
 
 	flag.BoolVar(&flagInfo, "info", false, flagInfoHelp)
@@ -75,6 +79,7 @@ func Parse() {
 	flag.BoolVar(&flagRefreshFeeds, "refresh-feeds", false, flagRefreshFeedsHelp)
 	flag.BoolVar(&flagRunCleanupTasks, "run-cleanup-tasks", false, flagRunCleanupTasksHelp)
 	flag.StringVar(&flagExportUserFeeds, "export-user-feeds", "", flagExportUserFeedsHelp)
+	flag.StringVar(&flagEvaluateRanking, "evaluate-ai-ranking", "", "Compare initial and replayed AI predictions over 30 days (username, read-only)")
 	flag.Parse()
 
 	cfg := config.NewConfigParser()
@@ -171,6 +176,25 @@ func Parse() {
 		printErrorAndExit(err)
 	}
 
+	if flagEvaluateRanking != "" {
+		user, err := store.UserByUsername(flagEvaluateRanking)
+		if err != nil {
+			printErrorAndExit(err)
+		}
+		if user == nil {
+			printfAndExit("unknown user")
+		}
+		report, err := integration.EvaluateAIRanking(store, user, time.Now())
+		if err != nil {
+			printErrorAndExit(err)
+		}
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(report); err != nil {
+			printErrorAndExit(err)
+		}
+		return
+	}
 	if flagMigrate {
 		if err := database.Migrate(db); err != nil {
 			printErrorAndExit(err)

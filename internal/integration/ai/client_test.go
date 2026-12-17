@@ -347,11 +347,12 @@ func TestConnectionRejectsEmptyModelList(t *testing.T) {
 
 func TestInterestProfileAdditionsParsesNewLinesOnly(t *testing.T) {
 	server, _ := modelReplyServer(t, map[string]func(w http.ResponseWriter){
-		"profile-model": replyWithContent("Here are the lines:\n- Does not want buying requests\n- Wants Go releases\nnote\n- third\n- fourth\n- fifth"),
-		"none-model":    replyWithContent("NONE"),
+		"profile-model":   replyWithContent("Here are the lines:\n- Does not want buying requests\n- Wants Go releases\nnote\n- third\n- fourth\n- fifth"),
+		"none-model":      replyWithContent("NONE"),
+		"invalid-profile": replyWithContent("no valid answer"),
 	})
 
-	additions, err := NewClient(server.URL, "secret", "profile-model").GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
+	additions, err := NewClient(server.URL, "secret", "invalid-profile,profile-model").GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -363,5 +364,13 @@ func TestInterestProfileAdditionsParsesNewLinesOnly(t *testing.T) {
 	none, err := NewClient(server.URL, "secret", "none-model").GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
 	if err != nil || len(none) != 0 {
 		t.Fatalf("NONE must mean no additions, got %q (%v)", none, err)
+	}
+}
+
+func TestWatchMatchesAcceptQuotedIDsWithoutLosingPrecision(t *testing.T) {
+	content := strings.Replace(validAnalysisJSON, `"watch_matches":[]`, `"watch_matches":[{"id":"9007199254740993","reason":"matches"},{"id":2,"reason":"also matches"}]`, 1)
+	a, err := parseAnalysis(content)
+	if err != nil || len(a.WatchMatches) != 2 || a.WatchMatches[0].WatchID != 9007199254740993 || a.WatchMatches[1].WatchID != 2 {
+		t.Fatalf("quoted watch lost: %+v %v", a, err)
 	}
 }

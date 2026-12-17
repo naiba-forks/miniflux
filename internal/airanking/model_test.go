@@ -4,6 +4,7 @@
 package airanking // import "miniflux.app/v2/internal/airanking"
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"testing"
@@ -86,24 +87,24 @@ func TestFitRecoversKnownWeights(t *testing.T) {
 	}
 }
 
-func TestUpdateOnlineMovesPredictionTowardLabel(t *testing.T) {
-	model := NewColdStartModel()
+func TestFitRankingObservationsAndReset(t *testing.T) {
 	x := BuildFeatures(FeatureInput{Analysis: neutralAnalysis(), GlobalRejectRate: 0.2, ContentLength: 1500})
-	before := model.Predict(x)
-	precisionBefore := append([]float64(nil), model.Precision...)
-	for i := 0; i < 5; i++ {
-		model.UpdateOnline(x, 1, 1)
+	prior := NewColdStartModel()
+	samples := make([]Sample, 5)
+	for i := range samples {
+		samples[i] = Sample{X: x, Y: 1, Weight: 1}
 	}
-	after := model.Predict(x)
-	if after <= before+0.2 {
-		t.Fatalf("five thumb-downs should raise P(reject) clearly: %.3f -> %.3f", before, after)
+	m, err := FitRanking(samples)
+	if err != nil || m.Predict(x) <= prior.Predict(x)+0.2 || m.Precision[0] <= 1 || m.PreAnalysis == nil {
+		t.Fatalf("fit: %+v %v", m, err)
 	}
-	if model.Precision[0] <= precisionBefore[0] {
-		t.Fatal("bias precision must grow after observations")
+	unchanged, err := FitRanking(append(samples, Sample{X: x, Y: 0, Weight: 0}))
+	if err != nil || unchanged.Predict(x) != m.Predict(x) {
+		t.Fatal("zero-weight sample changed posterior", err)
 	}
-	model.UpdateOnline(x, 0, 0)
-	if model.Predict(x) != after {
-		t.Fatal("zero-weight samples must not change the model")
+	reset, err := FitRanking(nil)
+	if err != nil || reset.Predict(x) != prior.Predict(x) || reset.PreAnalysis != nil {
+		t.Fatalf("reset: %+v %v", reset, err)
 	}
 }
 
@@ -168,7 +169,7 @@ func TestBuildLabelsRules(t *testing.T) {
 	if got[2].Y != 0 || got[2].Weight != 0.3 {
 		t.Errorf("revoked thumb-down falls back to weak negative: %+v", got[2])
 	}
-	if got[3].Y != 0 || got[3].Weight != 1 {
+	if got[3].Y != 0 || got[3].Weight != 0.9 {
 		t.Errorf("starred is a strong negative: %+v", got[3])
 	}
 	if _, ok := got[4]; ok {
@@ -205,9 +206,9 @@ func TestFindNeighborsAndClusters(t *testing.T) {
 	b, _ := PrepareEmbedding([]float32{0.95, 0.1, 0}, 0)
 	c, _ := PrepareEmbedding([]float32{0, 1, 0}, 0)
 	stats, examples := FindNeighbors(10, a, []LabeledNeighbor{
-		{EntryID: 10, Vector: a, Y: 1},
-		{EntryID: 11, Vector: b, Y: 1, Reason: "duplicate"},
-		{EntryID: 12, Vector: c, Y: 0},
+		{EntryID: 10, Vector: a, Y: 1, Weight: 1, Explicit: true},
+		{EntryID: 11, Vector: b, Y: 1, Reason: ReasonNotInterested, Weight: 1, Explicit: true},
+		{EntryID: 12, Vector: c, Y: 0, Weight: 1},
 	})
 	if len(examples) != 1 || examples[0].EntryID != 11 {
 		t.Fatalf("expected only the similar labeled article, got %+v", examples)
@@ -442,22 +443,22 @@ func TestRankingAUCCountsCorrectPairsAndTies(t *testing.T) {
 }
 
 func TestWeeklyMetricsRankingAUCAndDuplicates(t *testing.T) {
-	var events []MetricEvent
+	var events []FeedbackEvent
 	pReject := map[int64]float64{}
 	for id := int64(1); id <= 5; id++ {
-		events = append(events, MetricEvent{EntryID: id, Type: EventThumbDown, Reason: ReasonNotInterested})
+		events = append(events, FeedbackEvent{EntryID: id, Type: EventThumbDown, Reason: ReasonNotInterested})
 		pReject[id] = 0.8
 	}
 	for id := int64(11); id <= 14; id++ {
-		events = append(events, MetricEvent{EntryID: id, Type: EventSeenMarkedRead})
+		events = append(events, FeedbackEvent{EntryID: id, Type: EventSeenMarkedRead})
 		pReject[id] = 0.1
 	}
-	events = append(events, MetricEvent{EntryID: 15, Type: EventThumbUp})
+	events = append(events, FeedbackEvent{EntryID: 15, Type: EventThumbUp})
 	pReject[15] = 0.2
 	// A duplicate report is displayed but not counted as a leak.
-	events = append(events, MetricEvent{EntryID: 21, Type: EventThumbDown, Reason: ReasonDuplicate})
+	events = append(events, FeedbackEvent{EntryID: 21, Type: EventThumbDown, Reason: ReasonDuplicate})
 	pReject[21] = 0.05
-	metrics := ComputeWeeklyMetrics(events, nil, pReject)
+	metrics := ComputeWeeklyMetrics(events, pReject)
 	if metrics.VisibleSeen != 11 || metrics.VisibleRejected != 5 {
 		t.Fatalf("visible = %d rejected = %d, want 11 and 5", metrics.VisibleSeen, metrics.VisibleRejected)
 	}
@@ -465,8 +466,167 @@ func TestWeeklyMetricsRankingAUCAndDuplicates(t *testing.T) {
 		t.Fatalf("ranking AUC = %v available = %v, want 1 and true", metrics.RankingAUC, metrics.RankingAUCAvailable)
 	}
 
-	few := ComputeWeeklyMetrics(events[:7], nil, pReject)
+	few := ComputeWeeklyMetrics(events[:7], pReject)
 	if few.RankingAUCAvailable {
 		t.Fatal("the AUC needs at least five rejected and five kept articles")
+	}
+}
+
+func TestFeedbackStrengthAndRevocation(t *testing.T) {
+	now := time.Now()
+	events := []FeedbackEvent{{EntryID: 1, Type: EventOpened, CreatedAt: now}, {EntryID: 1, Type: EventStarred, CreatedAt: now}, {EntryID: 1, Type: EventUnstarred, CreatedAt: now}, {EntryID: 2, Type: EventStarred, CreatedAt: now}, {EntryID: 3, Type: EventStarred, CreatedAt: now}, {EntryID: 3, Type: EventUnstarred, CreatedAt: now}}
+	labels := BuildLabels(events, 0.3)
+	if len(labels) != 2 || labels[0].EntryID != 1 || labels[0].Weight != 0.5 || labels[1].EntryID != 2 || labels[1].Weight != 0.9 {
+		t.Fatalf("expected only an open and an active star: %+v", labels)
+	}
+}
+
+func TestWeakReadNeverBecomesAnExplicitExample(t *testing.T) {
+	now := time.Now()
+	labels := BuildLabels([]FeedbackEvent{{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: now.Add(-120 * 24 * time.Hour)}}, 0.3)
+	stats := BuildRankingStats(labels, map[int64]EntryFacts{1: {EntryID: 1, FeedID: 1, Vector: []float32{1}}}, now, 60)
+	input, examples := stats.FeatureInputFor(EntryFacts{EntryID: 2, FeedID: 1, Vector: []float32{1}})
+	samples := stats.TrainingSamples()
+	if len(samples) != 1 || samples[0].Weight != 0.075 || input.Neighbors.WeightedTotal != 0.075 || input.Feed.Total != 0.075 || len(examples) != 0 {
+		t.Errorf("sample=%+v, feed=%+v, neighbors=%+v examples=%+v", samples, input.Feed, input.Neighbors, examples)
+	}
+}
+
+func TestWeeklyMetricsRespectFinalFeedback(t *testing.T) {
+	events := []FeedbackEvent{{EntryID: 1, Type: EventThumbDown, Reason: ReasonLowQuality, Exploration: true}, {EntryID: 1, Type: EventThumbUp}, {EntryID: 2, Type: EventThumbDown}, {EntryID: 2, Type: EventThumbDownRevoked}, {EntryID: 3, Type: EventThumbDown}, {EntryID: 3, Type: EventThumbDown, Reason: ReasonDuplicate}}
+	m := ComputeWeeklyMetrics(events, nil)
+	if m.VisibleRejected != 0 || m.ExplorationHits != 0 || m.ExplorationSeen != 1 || len(m.ThumbDownReasons) != 1 || m.ThumbDownReasons[ReasonDuplicate] != 1 {
+		t.Fatalf("stale feedback in report: %+v", m)
+	}
+}
+
+func BenchmarkRankingTraining(b *testing.B) {
+	for _, size := range []int{900, 3000, 6000} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			random := rand.New(rand.NewPCG(123, 456))
+			now := time.Now()
+			labels := make([]Label, size)
+			facts := make(map[int64]EntryFacts, size)
+			for i := range labels {
+				id := int64(i + 1)
+				vector := make([]float32, StoredEmbeddingDims)
+				for j := range vector {
+					vector[j] = random.Float32()
+				}
+				normalized, err := PrepareEmbedding(vector, StoredEmbeddingDims)
+				if err != nil {
+					b.Fatal(err)
+				}
+				facts[id] = EntryFacts{EntryID: id, FeedID: id % 30, Vector: normalized, Analysis: *neutralAnalysis()}
+				labels[i] = Label{EntryID: id, Source: EventSeenMarkedRead, Time: now, Weight: 0.3}
+				if i%3 == 0 {
+					labels[i] = Label{EntryID: id, Source: EventThumbDown, Time: now, Weight: 1, Y: 1}
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				stats := BuildRankingStats(labels, facts, now, 60)
+				if m, err := FitRanking(stats.TrainingSamples()); err != nil || m.PreAnalysis == nil || stats.LabelCount() != size {
+					b.Fatalf("training failed: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestReasonIsolationAndPreAnalysisFeatures(t *testing.T) {
+	now := time.Now()
+	facts := map[int64]EntryFacts{1: {EntryID: 1, Vector: []float32{1}, Analysis: Analysis{Topics: []string{"go"}, ContentType: ContentTypePromotion, Promotional: 3}, ClusterSize: 4}}
+	for _, reason := range []string{ReasonLowQuality, ReasonPromotional} {
+		stats := BuildRankingStats([]Label{{EntryID: 1, Time: now, Source: EventThumbDown, Y: 1, Weight: 1, Reason: reason}}, facts, now, 60)
+		input, examples := stats.FeatureInputFor(EntryFacts{EntryID: 2, Vector: []float32{1}, Analysis: facts[1].Analysis})
+		if len(stats.Topics) != 0 || input.Neighbors.WeightedTotal != 0 || len(examples) != 1 || examples[0].Reason != reason {
+			t.Fatalf("complaint leaked into topics: %+v %+v", input, examples)
+		}
+		own, _ := stats.FeatureInputFor(facts[1])
+		if own.GlobalRejectRate != 0.2 || own.Feed.Total != 0 {
+			t.Fatal("label contributed to its own prior")
+		}
+		sample := stats.TrainingSamples()[0]
+		if sample.X[featureIndex["length_short"]] != 0 || sample.preAnalysis[featureIndex["length_short"]] != 1 {
+			t.Fatal("reason leaked into pre-analysis")
+		}
+		for _, name := range []string{"promotional", "llm_reject", "duplicate_member", "cluster_size", "type_promotion", "topic_reject", "topic_evidence"} {
+			if sample.preAnalysis[featureIndex[name]] != 0 {
+				t.Fatalf("future feature: %s", name)
+			}
+		}
+	}
+}
+
+func TestComparisonUsesPairedExplicitOutcomesOnly(t *testing.T) {
+	at := time.Now()
+	var events []FeedbackEvent
+	var pairs []PredictionPair
+	for id := int64(1); id <= 14; id++ {
+		pair := PredictionPair{EntryID: id, ScoredAt: at, PreAnalysis: 0.9, Full: 0.1, WatchesEnabled: id == 1 || id == 2, WatchMatch: id == 1}
+		event := FeedbackEvent{EntryID: id, Type: EventThumbUp, CreatedAt: at.Add(time.Hour)}
+		switch {
+		case id <= 5:
+			event.Type = EventThumbDown
+			pair.PreAnalysis = 0.1
+			pair.Full = 0.9
+		case id == 11:
+			event.Type = EventSeenMarkedRead
+		case id == 12:
+			event.Type = EventThumbDown
+			event.Reason = ReasonDuplicate
+		case id == 13:
+			event.CreatedAt = at
+		case id == 14:
+			event.Type = EventOpened
+		}
+		pairs = append(pairs, pair)
+		events = append(events, event)
+	}
+	pairs[5].WatchesEnabled = true
+	pairs[5].WatchMatch = true
+	pairs[6].WatchesEnabled = true
+	got := ComparePredictions(pairs, events, 0.6)
+	if !got.AUCAvailable || got.FullAUC != 1 || got.PreAnalysisAUC != 0 || got.Scored != 13 || got.ExplicitRejected != 5 || got.ExplicitWanted != 5 || got.Implicit != 2 || got.Unknown != 1 || got.HighRisk != 8 || got.Eligible != 6 || got.EligibleWanted != 3 || got.EligibleUnconfirmed != 3 || got.WatchMatches != 1 {
+		t.Fatalf("invalid paired comparison: %+v", got)
+	}
+}
+
+func TestPredictionReferencesMatchTrainingWithSparseVectors(t *testing.T) {
+	now := time.Now()
+	var labels []Label
+	facts := map[int64]EntryFacts{}
+	available := map[int64]bool{}
+	for id := int64(1); id <= 1200; id++ {
+		source := EventThumbUp
+		if id%2 == 0 {
+			source = EventOpened
+		}
+		labels = append(labels, Label{EntryID: id, Weight: 1, Source: source, Time: now.Add(time.Duration(id) * time.Minute)})
+		fact := EntryFacts{EntryID: id}
+		if id%5 != 0 {
+			fact.Vector = []float32{1}
+			available[id] = true
+		}
+		facts[id] = fact
+	}
+	stats := BuildRankingStats(labels, facts, now, 60)
+	refs := PredictionReferenceIDs(labels, available)
+	if len(refs) != 512 || len(stats.Neighbors) != 512 || stats.LabelCount() != 1200 {
+		t.Fatalf("references=%d, neighbors=%d, labels=%d", len(refs), len(stats.Neighbors), stats.LabelCount())
+	}
+	explicit := 0
+	for i, id := range refs {
+		if id != stats.Neighbors[i].EntryID || !available[id] {
+			t.Fatalf("reference mismatch at %d", i)
+		}
+		if stats.Neighbors[i].Explicit {
+			explicit++
+		}
+	}
+	if explicit != 256 {
+		t.Fatalf("explicit reference count %d", explicit)
 	}
 }

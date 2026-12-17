@@ -8,16 +8,6 @@ import (
 	"sort"
 )
 
-// MetricEvent is a feedback event with the display context recorded by
-// the web UI.
-type MetricEvent struct {
-	EntryID     int64
-	Type        string
-	Reason      string
-	Folded      bool
-	Exploration bool
-}
-
 // WeeklyMetrics are the quality indicators shown in the settings page.
 type WeeklyMetrics struct {
 	VisibleSeen      int            `json:"visible_seen"`
@@ -31,7 +21,7 @@ type WeeklyMetrics struct {
 	ExplorationRate  float64        `json:"exploration_rate"`
 	ThumbDownReasons map[string]int `json:"thumb_down_reasons"`
 	// RankingAUC is the probability that a displayed article the user
-	// rejected had a higher P(reject) than one the user kept. 0.5 is a
+	// rejected had a higher P(reject) than one without a recorded rejection. 0.5 is a
 	// random ranking. It is valid only when RankingAUCAvailable is true.
 	RankingAUC          float64 `json:"ranking_auc"`
 	RankingAUCAvailable bool    `json:"ranking_auc_available"`
@@ -41,82 +31,56 @@ type WeeklyMetrics struct {
 // it swing from one article to the next.
 const rankingAUCMinimumPerClass = 5
 
-// ComputeWeeklyMetrics derives the metrics from one period of events.
-// Leak rate: share of displayed (not folded) articles that got 👎.
-// False fold rate: share of reviewed folded articles the user corrected.
-// pReject holds the P(reject) frozen when each article was displayed.
-func ComputeWeeklyMetrics(events []MetricEvent, reasons []string, pReject map[int64]float64) WeeklyMetrics {
-	visible := map[int64]bool{}
-	visibleRejected := map[int64]bool{}
-	foldedReviewed := map[int64]bool{}
-	corrected := map[int64]bool{}
-	exploration := map[int64]bool{}
-	explorationRejected := map[int64]bool{}
-	for _, event := range events {
-		switch event.Type {
-		case EventSeenMarkedRead:
-			if event.Folded {
-				foldedReviewed[event.EntryID] = true
+// Count exposure once and use the final judgment. A withdrawn vote alone
+// and a duplicate have no preference for AUC.
+func ComputeWeeklyMetrics(events []FeedbackEvent, pReject map[int64]float64) WeeklyMetrics {
+	ids, states := resolveFeedback(events)
+	m := WeeklyMetrics{ThumbDownReasons: map[string]int{}}
+	var rejected, other []float64
+	for _, id := range ids {
+		s := states[id]
+		l := s.label(1)
+		if s.thumb.Type == EventThumbDown && s.thumb.Reason != "" {
+			m.ThumbDownReasons[s.thumb.Reason]++
+		}
+		if s.reviewed {
+			m.FoldedReviewed++
+			if l.Source == EventUnfoldCorrection || (l.Source == EventThumbUp && s.thumb.Folded) {
+				m.FoldCorrections++
+			}
+		}
+		if !s.visible {
+			continue
+		}
+		m.VisibleSeen++
+		if s.exploration {
+			m.ExplorationSeen++
+		}
+		if l.Weight == 0 || s.thumb.Folded {
+			continue
+		}
+		if l.Y == 1 {
+			m.VisibleRejected++
+			if s.exploration {
+				m.ExplorationHits++
+			}
+		}
+		if p, ok := pReject[id]; ok {
+			if l.Y == 1 {
+				rejected = append(rejected, p)
 			} else {
-				visible[event.EntryID] = true
+				other = append(other, p)
 			}
-			if event.Exploration {
-				exploration[event.EntryID] = true
-			}
-		case EventThumbUp:
-			if !event.Folded {
-				visible[event.EntryID] = true
-			}
-		case EventThumbDown:
-			if event.Folded {
-				foldedReviewed[event.EntryID] = true
-			} else {
-				visible[event.EntryID] = true
-				// A duplicate was not a wrong ranking decision.
-				if event.Reason != ReasonDuplicate {
-					visibleRejected[event.EntryID] = true
-				}
-			}
-			if event.Exploration {
-				exploration[event.EntryID] = true
-				explorationRejected[event.EntryID] = true
-			}
-		case EventUnfoldCorrection:
-			foldedReviewed[event.EntryID] = true
-			corrected[event.EntryID] = true
 		}
 	}
-	metrics := WeeklyMetrics{
-		VisibleSeen:      len(visible),
-		VisibleRejected:  len(visibleRejected),
-		FoldedReviewed:   len(foldedReviewed),
-		FoldCorrections:  len(corrected),
-		ExplorationSeen:  len(exploration),
-		ExplorationHits:  len(explorationRejected),
-		ThumbDownReasons: map[string]int{},
+	m.LeakRate = ratio(m.VisibleRejected, m.VisibleSeen)
+	m.FalseFoldRate = ratio(m.FoldCorrections, m.FoldedReviewed)
+	m.ExplorationRate = ratio(m.ExplorationHits, m.ExplorationSeen)
+	if len(rejected) >= rankingAUCMinimumPerClass && len(other) >= rankingAUCMinimumPerClass {
+		m.RankingAUC = RankingAUC(rejected, other)
+		m.RankingAUCAvailable = true
 	}
-	metrics.LeakRate = ratio(metrics.VisibleRejected, metrics.VisibleSeen)
-	metrics.FalseFoldRate = ratio(metrics.FoldCorrections, metrics.FoldedReviewed)
-	metrics.ExplorationRate = ratio(metrics.ExplorationHits, metrics.ExplorationSeen)
-	for _, reason := range reasons {
-		metrics.ThumbDownReasons[reason]++
-	}
-	var rejectedScores, keptScores []float64
-	for entryID := range visible {
-		p, ok := pReject[entryID]
-		switch {
-		case !ok:
-		case visibleRejected[entryID]:
-			rejectedScores = append(rejectedScores, p)
-		default:
-			keptScores = append(keptScores, p)
-		}
-	}
-	if len(rejectedScores) >= rankingAUCMinimumPerClass && len(keptScores) >= rankingAUCMinimumPerClass {
-		metrics.RankingAUC = RankingAUC(rejectedScores, keptScores)
-		metrics.RankingAUCAvailable = true
-	}
-	return metrics
+	return m
 }
 
 // RankingAUC returns the share of (rejected, kept) pairs ranked correctly,

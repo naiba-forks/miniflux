@@ -27,11 +27,12 @@ const (
 
 // AIWeeklyReport bundles the metrics and feed report of the last 7 days.
 type AIWeeklyReport struct {
-	Since   time.Time
-	Metrics airanking.WeeklyMetrics
-	Feeds   []airanking.FeedReport
-	Model   *model.AIRankingModelRow
-	Weights []AIModelWeight
+	Comparison airanking.Comparison
+	Since      time.Time
+	Metrics    airanking.WeeklyMetrics
+	Feeds      []airanking.FeedReport
+	Model      *model.AIRankingModelRow
+	Weights    []AIModelWeight
 }
 
 // AIModelWeight is one learned weight with its uncertainty.
@@ -49,16 +50,13 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	if err != nil {
 		return nil, err
 	}
-	metricEvents := make([]airanking.MetricEvent, 0, len(events))
-	var reasons []string
+	feedbackEvents := make([]airanking.FeedbackEvent, 0, len(events))
 	entryIDs := make([]int64, 0, len(events))
 	for _, event := range events {
-		folded, _ := event.Context["folded"].(bool)
-		exploration, _ := event.Context["exploration"].(bool)
-		metricEvents = append(metricEvents, airanking.MetricEvent{EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, Folded: folded, Exploration: exploration})
-		if event.Type == airanking.EventThumbDown && event.Reason != "" {
-			reasons = append(reasons, event.Reason)
+		if !event.CreatedAt.Before(now) {
+			continue
 		}
+		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
 		entryIDs = append(entryIDs, event.EntryID)
 	}
 	// P(reject) is frozen when an article is first displayed, so it is the
@@ -71,16 +69,17 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	for entryID, analysis := range analyses {
 		pReject[entryID] = analysis.PReject
 	}
-	report := &AIWeeklyReport{Since: since, Metrics: airanking.ComputeWeeklyMetrics(metricEvents, reasons, pReject)}
+	report := &AIWeeklyReport{Since: since, Metrics: airanking.ComputeWeeklyMetrics(feedbackEvents, pReject)}
 
 	settings, err := store.AISettings(userID)
 	if err != nil {
 		return nil, err
 	}
-	feedbackEvents := make([]airanking.FeedbackEvent, 0, len(events))
-	for _, event := range events {
-		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
+	pairs, err := store.InitialAIPredictions(userID, since, now)
+	if err != nil {
+		return nil, err
 	}
+	report.Comparison = airanking.ComparePredictions(pairs, feedbackEvents, settings.FoldThreshold)
 	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
 	entryFeeds, err := store.AIEntryFeeds(userID, entryIDs)
 	if err != nil {
@@ -93,12 +92,6 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	inputs := map[int64]*airanking.FeedReportInput{}
 	for feedID, value := range activity {
 		inputs[feedID] = &airanking.FeedReportInput{FeedID: feedID, FeedTitle: value.FeedTitle, Analyzed: value.Analyzed, DuplicateOnly: value.DuplicateOnly}
-	}
-	engaged := map[int64]bool{}
-	for _, event := range events {
-		if event.Type == airanking.EventOpened || event.Type == airanking.EventStarred || event.Type == airanking.EventThumbUp {
-			engaged[event.EntryID] = true
-		}
 	}
 	for _, label := range labels {
 		feedID, ok := entryFeeds[label.EntryID]
@@ -113,7 +106,7 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 		// Seen counts articles (not weights) so rates stay interpretable.
 		input.Seen++
 		input.Rejected += label.Y
-		if engaged[label.EntryID] {
+		if label.Y == 0 && label.Source != airanking.EventSeenMarkedRead {
 			input.Engaged++
 		}
 	}
@@ -143,10 +136,19 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	return report, nil
 }
 
-// RefreshAIInterestProfileIfDue updates the profile weekly. A profile the
-// user edited is never rewritten: only new lines are appended. Skipping
-// edited profiles entirely left them stale while feedback kept arriving.
+// The learned profile is a replaceable snapshot. Old automatic guesses
+// expire even if there is not enough feedback to generate a new one.
+func activeLearnedProfile(settings *model.AISettings, now time.Time) string {
+	if settings.InterestProfileGeneratedAt == nil || now.Sub(*settings.InterestProfileGeneratedAt) >= 30*24*time.Hour {
+		return ""
+	}
+	return settings.LearnedInterestProfile
+}
+
 func RefreshAIInterestProfileIfDue(store *storage.Storage, user *model.User, userIntegrations *model.Integration, now time.Time) error {
+	if !aiIntegrationComplete(userIntegrations) {
+		return nil
+	}
 	settings, err := store.AISettings(user.ID)
 	if err != nil {
 		return err
@@ -154,38 +156,18 @@ func RefreshAIInterestProfileIfDue(store *storage.Storage, user *model.User, use
 	if settings.InterestProfileGeneratedAt != nil && now.Sub(*settings.InterestProfileGeneratedAt) < aiProfileRefreshInterval {
 		return nil
 	}
-	if settings.InterestProfileEdited {
-		return appendAIInterestProfileLines(store, user, userIntegrations, settings, now)
+	if settings.ProfileCheckedAt != nil && now.Sub(*settings.ProfileCheckedAt) < time.Hour {
+		return nil
+	}
+	claimed, err := store.ClaimAIProfileRefresh(user.ID, now)
+	if err != nil || !claimed {
+		return err
 	}
 	_, err = GenerateAIInterestProfile(store, user, userIntegrations, settings, now, false)
 	return err
 }
 
-// appendAIInterestProfileLines adds lines for patterns in recent feedback
-// that the edited profile does not state, and keeps every line of the user.
-func appendAIInterestProfileLines(store *storage.Storage, user *model.User, userIntegrations *model.Integration, settings *model.AISettings, now time.Time) error {
-	if !aiIntegrationComplete(userIntegrations) {
-		return nil
-	}
-	digest, err := recentAIFeedbackDigest(store, user.ID, settings, now, aiProfileMinLabels)
-	if err != nil || digest == "" {
-		return err
-	}
-	client := ai.NewClient(userIntegrations.AIProviderURL, userIntegrations.AIAPIKey, userIntegrations.AIModel)
-	additions, err := client.GenerateInterestProfileAdditions(digest, settings.InterestProfile, user.Language)
-	if err != nil {
-		return err
-	}
-	settings.InterestProfile, settings.InterestProfileAdded = mergeInterestProfileAdditions(settings.InterestProfile, additions)
-	// The date is set even without additions so the check runs weekly.
-	settings.InterestProfileGeneratedAt = &now
-	return store.UpdateAISettings(settings)
-}
-
-// mergeInterestProfileAdditions appends the additions that are not already
-// lines of the profile. Every line of the profile is kept unchanged. It
-// returns the merged profile and the lines actually added.
-func mergeInterestProfileAdditions(profile string, additions []string) (string, string) {
+func learnedProfileLines(profile string, additions []string) string {
 	existing := map[string]bool{}
 	for _, line := range strings.Split(profile, "\n") {
 		existing[strings.TrimSpace(line)] = true
@@ -197,10 +179,7 @@ func mergeInterestProfileAdditions(profile string, additions []string) (string, 
 			added = append(added, line)
 		}
 	}
-	if len(added) == 0 {
-		return profile, ""
-	}
-	return strings.TrimSpace(profile + "\n" + strings.Join(added, "\n")), strings.Join(added, "\n")
+	return strings.Join(added, "\n")
 }
 
 // recentAIFeedbackDigest summarizes the feedback of the last 90 days, or
@@ -214,16 +193,57 @@ func recentAIFeedbackDigest(store *storage.Storage, userID int64, settings *mode
 	for _, event := range events {
 		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
 	}
-	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
-	if len(labels) < minimumLabels {
+	labels := explicitProfileLabels(feedbackEvents, settings.InterestProfileGeneratedAt, minimumLabels)
+	if len(labels) == 0 {
 		return "", nil
 	}
-	return buildAIFeedbackDigest(store, userID, labels, settings)
+	ids := make([]int64, len(labels))
+	for i, label := range labels {
+		ids[i] = label.EntryID
+	}
+	articles, err := store.AIProfileArticles(userID, ids)
+	if err != nil {
+		return "", err
+	}
+	// Feedback can arrive before analysis. Never spend a weekly request
+	// until enough fresh articles can actually be included in the digest.
+	usable := labels[:0]
+	for _, label := range labels {
+		if _, ok := articles[label.EntryID]; ok {
+			usable = append(usable, label)
+		}
+	}
+	if !enoughProfileLabels(usable, settings.InterestProfileGeneratedAt, minimumLabels) {
+		return "", nil
+	}
+	return buildAIFeedbackDigest(usable, articles), nil
 }
 
-// GenerateAIInterestProfile summarizes recent feedback with the LLM and
-// stores it. force=true is the explicit "regenerate" action; it also works
-// on an edited profile (kept as the base for the new one).
+func explicitProfileLabels(events []airanking.FeedbackEvent, last *time.Time, minimum int) []airanking.Label {
+	// Use source, never weight: a user can configure reads at full weight.
+	var labels []airanking.Label
+	for _, label := range airanking.BuildLabels(events, 0) {
+		if label.Explicit() {
+			labels = append(labels, label)
+		}
+	}
+	if !enoughProfileLabels(labels, last, minimum) {
+		return nil
+	}
+	return labels
+}
+
+func enoughProfileLabels(labels []airanking.Label, last *time.Time, minimum int) bool {
+	fresh := 0
+	for _, label := range labels {
+		if minimum == 1 || last == nil || label.Time.After(*last) {
+			fresh++
+		}
+	}
+	return fresh >= minimum
+}
+
+// Manual regeneration bypasses the weekly minimum, never the explicit-only rule.
 func GenerateAIInterestProfile(store *storage.Storage, user *model.User, userIntegrations *model.Integration, settings *model.AISettings, now time.Time, force bool) (string, error) {
 	if !aiIntegrationComplete(userIntegrations) {
 		return "", fmt.Errorf("AI integration is disabled or incomplete")
@@ -243,37 +263,19 @@ func GenerateAIInterestProfile(store *storage.Storage, user *model.User, userInt
 		return "", nil
 	}
 	client := ai.NewClient(userIntegrations.AIProviderURL, userIntegrations.AIAPIKey, userIntegrations.AIModel)
-	profile, err := client.GenerateInterestProfile(digest, settings.InterestProfile, user.Language)
+	lines, err := client.GenerateInterestProfileAdditions(digest, settings.InterestProfile, user.Language)
 	if err != nil {
 		return "", err
 	}
-	settings.InterestProfile = strings.TrimSpace(profile)
-	settings.InterestProfileGeneratedAt = &now
-	settings.InterestProfileEdited = false
-	settings.InterestProfileAdded = ""
-	return settings.InterestProfile, store.UpdateAISettings(settings)
+	profile := learnedProfileLines(settings.InterestProfile, lines)
+	return profile, store.SaveLearnedInterestProfile(settings, profile, now)
 }
 
-// buildAIFeedbackDigest lists recent rejected (with reasons) and wanted
-// titles; weak negatives are left out, they say little about interests.
-func buildAIFeedbackDigest(store *storage.Storage, userID int64, labels []airanking.Label, settings *model.AISettings) (string, error) {
+func buildAIFeedbackDigest(labels []airanking.Label, rows map[int64]airanking.EntryFacts) string {
 	sort.SliceStable(labels, func(i, j int) bool { return labels[i].Time.After(labels[j].Time) })
-	ids := make([]int64, 0, len(labels))
-	for _, label := range labels {
-		if label.Y == 1 || label.Weight >= 1 {
-			ids = append(ids, label.EntryID)
-		}
-	}
-	rows, err := store.AIEntryTrainingRows(userID, ids, settings.EmbeddingModel)
-	if err != nil {
-		return "", err
-	}
 	var rejected, wanted []string
 	for _, label := range labels {
-		row, ok := rows[label.EntryID]
-		if !ok {
-			continue
-		}
+		row := rows[label.EntryID]
 		topics := strings.Join(row.Analysis.Topics, ", ")
 		if label.Y == 1 && len(rejected) < 60 {
 			reason := label.Reason
@@ -281,12 +283,9 @@ func buildAIFeedbackDigest(store *storage.Storage, userID int64, labels []airank
 				reason = "no reason"
 			}
 			rejected = append(rejected, fmt.Sprintf("- [%s] %s (topics: %s)", reason, row.Title, topics))
-		} else if label.Y == 0 && label.Weight >= 1 && len(wanted) < 40 {
+		} else if label.Y == 0 && len(wanted) < 40 {
 			wanted = append(wanted, fmt.Sprintf("- %s (topics: %s)", row.Title, topics))
 		}
 	}
-	if len(rejected) == 0 && len(wanted) == 0 {
-		return "", nil
-	}
-	return "Rejected articles:\n" + strings.Join(rejected, "\n") + "\n\nWanted articles (marked as wanted, opened, starred or unfolded):\n" + strings.Join(wanted, "\n"), nil
+	return "Rejected articles:\n" + strings.Join(rejected, "\n") + "\n\nWanted articles (explicitly wanted, starred or corrected):\n" + strings.Join(wanted, "\n")
 }

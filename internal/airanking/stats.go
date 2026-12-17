@@ -4,6 +4,9 @@
 package airanking // import "miniflux.app/v2/internal/airanking"
 
 import (
+	"runtime"
+	"sort"
+	"sync"
 	"time"
 )
 
@@ -22,6 +25,8 @@ type EntryFacts struct {
 // RankingStats aggregates labels into the context features need.
 type RankingStats struct {
 	GlobalRejectRate float64
+	global           RateStats
+	order            []int64
 	Feeds            map[int64]RateStats
 	Topics           map[string]RateStats
 	Neighbors        []LabeledNeighbor
@@ -29,40 +34,73 @@ type RankingStats struct {
 	facts            map[int64]EntryFacts
 }
 
-// BuildRankingStats aggregates labels per feed and topic and collects the
-// labeled vectors used for neighbor retrieval.
-func BuildRankingStats(labels []Label, facts map[int64]EntryFacts) *RankingStats {
-	stats := &RankingStats{
-		GlobalRejectRate: GlobalRejectRate(labels),
-		Feeds:            make(map[int64]RateStats),
-		Topics:           make(map[string]RateStats),
-		labels:           make(map[int64]Label, len(labels)),
-		facts:            facts,
+// Keep a bounded reference set for nearest-neighbor retrieval. All labels
+// still train both models and the feed/topic statistics. Reserve space for
+// explicit feedback even when a reader clears thousands of entries at once.
+const neighborReferencesPerGroup = 256
+
+func labelsByRecency(labels []Label) []Label {
+	ordered := append([]Label(nil), labels...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].Time.Equal(ordered[j].Time) {
+			return ordered[i].EntryID < ordered[j].EntryID
+		}
+		return ordered[i].Time.After(ordered[j].Time)
+	})
+	return ordered
+}
+
+// PredictionReferenceIDs limits vector I/O to the same candidates retained
+// for training. Missing embeddings do not consume a reference slot.
+func PredictionReferenceIDs(labels []Label, available map[int64]bool) []int64 {
+	var ids []int64
+	counts := map[bool]int{}
+	for _, l := range labelsByRecency(labels) {
+		if available[l.EntryID] && counts[l.Explicit()] < neighborReferencesPerGroup {
+			counts[l.Explicit()]++
+			ids = append(ids, l.EntryID)
+		}
 	}
-	for _, label := range labels {
-		stats.labels[label.EntryID] = label
+	return ids
+}
+
+func BuildRankingStats(labels []Label, facts map[int64]EntryFacts, now time.Time, halfLifeDays int) *RankingStats {
+	stats := &RankingStats{Feeds: map[int64]RateStats{}, Topics: map[string]RateStats{}, labels: make(map[int64]Label, len(labels)), facts: facts}
+	ordered := labelsByRecency(labels)
+	counts := map[bool]int{}
+	for _, label := range ordered {
 		fact, ok := facts[label.EntryID]
 		if !ok {
 			continue
 		}
-		feed := stats.Feeds[fact.FeedID]
-		feed.Total += label.Weight
-		feed.Rejects += label.Weight * label.Y
-		stats.Feeds[fact.FeedID] = feed
-		for _, topic := range fact.Analysis.Topics {
-			value := stats.Topics[topic]
-			value.Total += label.Weight
-			value.Rejects += label.Weight * label.Y
-			stats.Topics[topic] = value
+		// Decay exactly once, before any consumer sees the evidence.
+		label.Weight *= DecayWeight(label.Time, now, halfLifeDays)
+		stats.labels[label.EntryID] = label
+		stats.order = append(stats.order, label.EntryID)
+		stats.global = addLabel(stats.global, label)
+		stats.Feeds[fact.FeedID] = addLabel(stats.Feeds[fact.FeedID], label)
+		if label.topicPreference() {
+			for _, topic := range fact.Analysis.Topics {
+				stats.Topics[topic] = addLabel(stats.Topics[topic], label)
+			}
 		}
-		if len(fact.Vector) > 0 {
-			stats.Neighbors = append(stats.Neighbors, LabeledNeighbor{
-				EntryID: label.EntryID, Title: fact.Title, Vector: fact.Vector, Y: label.Y, Reason: label.Reason,
-			})
+		explicit := label.Explicit()
+		if len(fact.Vector) > 0 && counts[explicit] < neighborReferencesPerGroup {
+			counts[explicit]++
+			stats.Neighbors = append(stats.Neighbors, LabeledNeighbor{EntryID: label.EntryID, Title: fact.Title, Vector: fact.Vector, Y: label.Y, Reason: label.Reason, Weight: label.Weight, Explicit: explicit && label.Weight >= 0.25})
 		}
 	}
+	stats.GlobalRejectRate = smoothedRate(stats.global)
 	return stats
 }
+
+func addLabel(stats RateStats, label Label) RateStats {
+	stats.Total += label.Weight
+	stats.Rejects += label.Weight * label.Y
+	return stats
+}
+
+func smoothedRate(stats RateStats) float64 { return (stats.Rejects + 2) / (stats.Total + 10) }
 
 // LabelCount returns the number of labeled articles.
 func (s *RankingStats) LabelCount() int {
@@ -73,7 +111,19 @@ func (s *RankingStats) LabelCount() int {
 // itself is labeled (training), its own label is removed from the feed and
 // topic statistics so the model cannot read its answer from them.
 func (s *RankingStats) FeatureInputFor(fact EntryFacts) (FeatureInput, []LabeledNeighbor) {
+	var neighbors NeighborStats
+	var examples []LabeledNeighbor
+	if len(fact.Vector) > 0 {
+		neighbors, examples = FindNeighbors(fact.EntryID, fact.Vector, s.Neighbors)
+	}
+	return s.FeatureInputWithNeighbors(fact, neighbors), examples
+}
+
+// FeatureInputWithNeighbors reuses the pre-analysis search once the LLM
+// has supplied topics and the article has been assigned to a cluster.
+func (s *RankingStats) FeatureInputWithNeighbors(fact EntryFacts, neighbors NeighborStats) FeatureInput {
 	input := FeatureInput{
+		Neighbors:        neighbors,
 		Analysis:         &fact.Analysis,
 		GlobalRejectRate: s.GlobalRejectRate,
 		Feed:             s.Feeds[fact.FeedID],
@@ -84,19 +134,16 @@ func (s *RankingStats) FeatureInputFor(fact EntryFacts) (FeatureInput, []Labeled
 	own, labeled := s.labels[fact.EntryID]
 	if labeled {
 		input.Feed = subtractLabel(input.Feed, own)
+		input.GlobalRejectRate = smoothedRate(subtractLabel(s.global, own))
 	}
 	for _, topic := range fact.Analysis.Topics {
 		value := s.Topics[topic]
-		if labeled {
+		if labeled && own.topicPreference() {
 			value = subtractLabel(value, own)
 		}
 		input.Topics = append(input.Topics, value)
 	}
-	var examples []LabeledNeighbor
-	if len(fact.Vector) > 0 {
-		input.Neighbors, examples = FindNeighbors(fact.EntryID, fact.Vector, s.Neighbors)
-	}
-	return input, examples
+	return input
 }
 
 func subtractLabel(stats RateStats, label Label) RateStats {
@@ -111,20 +158,37 @@ func subtractLabel(stats RateStats, label Label) RateStats {
 	return stats
 }
 
-// TrainingSamples builds decayed samples for every labeled article with facts.
-func (s *RankingStats) TrainingSamples(now time.Time, halfLifeDays int) []Sample {
-	samples := make([]Sample, 0, len(s.labels))
-	for entryID, label := range s.labels {
-		fact, ok := s.facts[entryID]
-		if !ok {
-			continue
-		}
-		input, _ := s.FeatureInputFor(fact)
-		samples = append(samples, Sample{
-			X:      BuildFeatures(input),
-			Y:      label.Y,
-			Weight: label.Weight * DecayWeight(label.Time, now, halfLifeDays),
+// TrainingSamples keeps a deterministic order across workers. Both models
+// reuse the same neighbor search and the same decayed observation.
+func (s *RankingStats) TrainingSamples() []Sample {
+	samples := make([]Sample, len(s.order))
+	workers := min(runtime.GOMAXPROCS(0), 4, 1+len(samples)/256)
+	var group sync.WaitGroup
+	for worker := range workers {
+		group.Go(func() {
+			for i := worker; i < len(samples); i += workers {
+				id := s.order[i]
+				label := s.labels[id]
+				input, _ := s.FeatureInputFor(s.facts[id])
+				x := BuildFeatures(input)
+				// The pre-analysis branch cannot know the user’s future reason.
+				before := PreAnalysisFeatures(x)
+				// Fit the relevant evidence rather than generalizing an advertorial
+				// or poor writing to every article about the same subject.
+				switch label.Reason {
+				case ReasonLowQuality:
+					keepFeatures(x, "bias", "clickbait", "info_density", "originality", "writing_quality", "llm_reject", "feed_reject")
+				case ReasonPromotional:
+					keepFeatures(x, "bias", "promotional", "type_promotion", "llm_reject", "feed_reject")
+				case ReasonNotInterested:
+					for _, name := range []string{"clickbait", "info_density", "originality", "writing_quality", "promotional"} {
+						x[featureIndex[name]] = 0
+					}
+				}
+				samples[i] = Sample{X: x, preAnalysis: before, Y: label.Y, Weight: label.Weight}
+			}
 		})
 	}
+	group.Wait()
 	return samples
 }

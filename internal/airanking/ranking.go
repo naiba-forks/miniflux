@@ -68,8 +68,7 @@ const (
 	EventClusterSplit     = "cluster_split"
 )
 
-// Thumb-down reasons. A reason is context for the language model and the
-// interest profile; only ReasonDuplicate changes training (see BuildLabels).
+// Reasons distinguish topic preferences from quality judgments.
 const (
 	ReasonNotInterested = "not_interested"
 	ReasonLowQuality    = "low_quality"
@@ -115,92 +114,120 @@ type FeedbackEvent struct {
 	CreatedAt time.Time
 	// Folded is true when the entry was in the folded section when the
 	// event happened (recorded by the web UI).
-	Folded bool
+	Folded      bool
+	Exploration bool
 }
 
-// Label is the training label derived from all events of an article.
+// Source survives weighting so even a full-weight read is never an endorsement.
 type Label struct {
-	EntryID int64
-	Y       float64
-	Weight  float64
-	Time    time.Time
-	Reason  string
+	EntryID        int64
+	Y, Weight      float64
+	Time           time.Time
+	Reason, Source string
 }
 
-// BuildLabels derives one label per article from its events, in time order.
-// A 👎 that was not revoked is a positive; 👍, opening, starring and
-// correcting a fold are strong negatives; being seen and marked read without
-// 👎 is a weak negative because skipping 👎 does not prove an article was
-// wanted. Offline evaluation on real feedback showed the weak negatives
-// carry most of the ranking signal, including pages marked read in bulk.
-func BuildLabels(events []FeedbackEvent, weakNegativeWeight float64) []Label {
-	type state struct {
-		thumbDown      bool
-		thumbDownTime  time.Time
-		reason         string
-		thumbUp        bool
-		thumbUpTime    time.Time
-		strongNegative bool
-		strongTime     time.Time
-		seen           bool
-		seenTime       time.Time
+func (l Label) Explicit() bool {
+	switch l.Source {
+	case EventThumbUp, EventThumbDown, EventStarred, EventUnfoldCorrection:
+		return true
 	}
-	sorted := append([]FeedbackEvent(nil), events...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].CreatedAt.Before(sorted[j].CreatedAt) })
+	return false
+}
 
-	states := make(map[int64]*state)
-	order := make([]int64, 0)
-	for _, event := range sorted {
-		if event.EntryID == 0 {
+func (l Label) topicPreference() bool {
+	return l.Reason != ReasonLowQuality && l.Reason != ReasonPromotional
+}
+
+// Keep fallback signals separate. Unstarring must not erase an open or
+// correction, and a reason edit must never create an extra observation.
+type feedbackState struct {
+	thumb, star, correction, opened, seen FeedbackEvent
+	visible, reviewed, exploration        bool
+}
+
+func resolveFeedback(events []FeedbackEvent) ([]int64, map[int64]*feedbackState) {
+	ordered := append([]FeedbackEvent(nil), events...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].CreatedAt.Before(ordered[j].CreatedAt) })
+	states := make(map[int64]*feedbackState)
+	var ids []int64
+	for _, e := range ordered {
+		if e.EntryID <= 0 {
 			continue
 		}
-		s, ok := states[event.EntryID]
-		if !ok {
-			s = &state{}
-			states[event.EntryID] = s
-			order = append(order, event.EntryID)
+		s := states[e.EntryID]
+		if s == nil {
+			s = &feedbackState{}
+			states[e.EntryID] = s
+			ids = append(ids, e.EntryID)
 		}
-		switch event.Type {
-		// 👍 and 👎 exclude each other: the latest one wins.
-		case EventThumbDown:
-			s.thumbDown, s.thumbDownTime, s.reason = true, event.CreatedAt, event.Reason
-			s.thumbUp = false
-		case EventThumbDownRevoked:
-			s.thumbDown, s.reason = false, ""
-		case EventThumbUp:
-			s.thumbUp, s.thumbUpTime = true, event.CreatedAt
-			s.thumbDown, s.reason = false, ""
-		case EventThumbUpRevoked:
-			s.thumbUp = false
-		case EventOpened, EventStarred, EventUnfoldCorrection:
-			s.strongNegative, s.strongTime = true, event.CreatedAt
-		case EventSeenMarkedRead:
-			// Folded entries marked read with the page were skimmed at
-			// best; treating them as "accepted" taught the model to stop
-			// folding junk. Only explicit feedback counts for them.
-			if !event.Folded {
-				s.seen, s.seenTime = true, event.CreatedAt
+		switch e.Type {
+		case EventThumbDown, EventThumbUp:
+			s.thumb = e
+		case EventThumbDownRevoked, EventThumbUpRevoked:
+			if e.Type == s.thumb.Type+"_revoked" {
+				s.thumb = FeedbackEvent{}
 			}
+			continue
+		case EventStarred:
+			s.star = e
+			continue
+		case EventUnstarred:
+			s.star = FeedbackEvent{}
+			continue
+		case EventOpened:
+			s.opened = e
+		case EventUnfoldCorrection:
+			s.correction = e
+			e.Folded = true
+		case EventSeenMarkedRead:
+			// Folded review is exposure only, including a single read.
+			if !e.Folded {
+				s.seen = e
+			}
+		default:
+			continue
+		}
+		if e.Folded {
+			s.reviewed = true
+		} else {
+			s.visible = true
+			s.exploration = s.exploration || e.Exploration
 		}
 	}
+	return ids, states
+}
 
-	labels := make([]Label, 0, len(order))
-	for _, entryID := range order {
-		s := states[entryID]
-		switch {
-		case s.thumbDown && s.reason == ReasonDuplicate:
-			// A duplicate says nothing about the article: its story may
-			// be wanted. Treating it as rejected taught the model to
-			// reject the topic, and as seen to accept it; neither holds.
-			continue
-		case s.thumbDown:
-			labels = append(labels, Label{EntryID: entryID, Y: 1, Weight: 1, Time: s.thumbDownTime, Reason: s.reason})
-		case s.thumbUp:
-			labels = append(labels, Label{EntryID: entryID, Y: 0, Weight: 1, Time: s.thumbUpTime})
-		case s.strongNegative:
-			labels = append(labels, Label{EntryID: entryID, Y: 0, Weight: 1, Time: s.strongTime})
-		case s.seen && weakNegativeWeight > 0:
-			labels = append(labels, Label{EntryID: entryID, Y: 0, Weight: weakNegativeWeight, Time: s.seenTime})
+func (s *feedbackState) label(weakWeight float64) Label {
+	e, weight := s.thumb, 1.0
+	switch {
+	case e.Type == EventThumbDown && e.Reason == ReasonDuplicate:
+		return Label{}
+	case e.Type != "":
+	case s.correction.Type != "":
+		e = s.correction
+	case s.star.Type != "":
+		e, weight = s.star, 0.9
+	case s.opened.Type != "":
+		e, weight = s.opened, 0.5
+	case s.seen.Type != "":
+		e, weight = s.seen, weakWeight
+	default:
+		return Label{}
+	}
+	l := Label{EntryID: e.EntryID, Source: e.Type, Reason: e.Reason, Time: e.CreatedAt, Weight: weight}
+	if e.Type == EventThumbDown {
+		l.Y = 1
+	}
+	return l
+}
+
+// BuildLabels returns at most one effective observation per article.
+func BuildLabels(events []FeedbackEvent, weakNegativeWeight float64) []Label {
+	ids, states := resolveFeedback(events)
+	labels := make([]Label, 0, len(ids))
+	for _, id := range ids {
+		if l := states[id].label(weakNegativeWeight); l.Weight > 0 {
+			labels = append(labels, l)
 		}
 	}
 	return labels

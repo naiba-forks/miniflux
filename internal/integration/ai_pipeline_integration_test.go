@@ -5,6 +5,10 @@ package integration_test
 
 import (
 	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -252,5 +256,325 @@ func TestAIFailedEntriesAreRetriedLater(t *testing.T) {
 	failures, _ := f.Store.EntryAIFailures(f.User.ID, []int64{broken})
 	if failures[broken] == "" {
 		t.Fatal("the last error is kept for diagnosis")
+	}
+}
+
+func TestRankingResetsAfterLastLabelRemoved(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	id := f.ID("Normal one")
+	for i, reason := range []string{"", airanking.ReasonDuplicate} {
+		inserted, err := f.Store.InsertAIFeedbackEvents(f.User.ID, []model.AIFeedbackEvent{{EntryID: id, RequestID: fmt.Sprintf("feedback-%d", i), Type: airanking.EventThumbDown, Reason: reason}})
+		if err != nil || len(inserted) != 1 {
+			t.Fatal(err)
+		}
+		m, err := integration.RetrainAIRankingModel(f.Store, f.User.ID, time.Now())
+		if err != nil || m == nil {
+			t.Fatalf("expected persisted model for reason %q: %v", reason, err)
+		}
+		if (m.Precision[0] == 1) != (i == 1) {
+			t.Fatalf("wrong precision %v", m.Precision[0])
+		}
+	}
+}
+
+func TestAIOnlineFeedbackReplacesPreviousObservation(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	id := f.ID("Normal one")
+	record := func(key, kind, reason string) {
+		t.Helper()
+		events, err := integration.RecordAIFeedback(f.Store, userID, []model.AIFeedbackRequest{{RequestID: key, EntryID: id, EventType: kind, Reason: reason}})
+		if err != nil || len(events) != 1 {
+			t.Fatalf("feedback %s: %v, %v", key, events, err)
+		}
+	}
+	version := func(want int64) *model.AIRankingModelRow {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			row, err := f.Store.LatestAIRankingModel(userID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row != nil && row.Model.Version >= want {
+				if row.Model.Version != want {
+					t.Fatalf("version %d, want %d", row.Model.Version, want)
+				}
+				return row
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("missing version %d", want)
+		return nil
+	}
+	record("reject", airanking.EventThumbDown, "")
+	first := version(1)
+	if first.Model.PreAnalysis == nil || first.TrainingEvents != 1 || first.Metrics["kind"] != "online" {
+		t.Fatalf("first model: %+v", first)
+	}
+	record("reason", airanking.EventThumbDown, airanking.ReasonLowQuality)
+	corrected := version(2)
+	if corrected.TrainingEvents != 1 || corrected.Model.Precision[0] > 1.25 || corrected.Model.Precision[0] <= 1 {
+		t.Fatal("reason was counted more than once")
+	}
+	record("read", airanking.EventSeenMarkedRead, "")
+	// Wait through a full coalescing window. A read under a thumb is inert.
+	time.Sleep(700 * time.Millisecond)
+	version(2)
+	record("reverse", airanking.EventThumbUp, "")
+	record("withdraw", airanking.EventThumbUpRevoked, "")
+	fallback := version(3)
+	if fallback.TrainingEvents != 1 || fallback.Model.Precision[0] > 1.076 {
+		t.Fatalf("expected one weak read: %+v", fallback)
+	}
+	record("star", airanking.EventStarred, "")
+	version(4)
+	record("unstar", airanking.EventUnstarred, "")
+	restored := version(5)
+	if math.Abs(restored.Model.Mean[0]-fallback.Model.Mean[0]) > 1e-6 {
+		t.Fatal("unstar did not restore the weak observation")
+	}
+	// A previous-day due time falls before the just-created online model.
+	loc, err := time.LoadLocation(f.User.Timezone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().In(loc)
+	due := time.Date(now.Year(), now.Month(), now.Day()-1, 4, 0, 0, 0, loc)
+	if err := integration.RetrainAIRankingModelIfDue(f.Store, userID, due); err != nil {
+		t.Fatal(err)
+	}
+	if got := version(6); got.Metrics["kind"] != "nightly" || got.Metrics["last_nightly"] != due.Format(time.DateOnly) {
+		t.Fatal("online model suppressed nightly fitting")
+	}
+	record("replace", airanking.EventThumbUp, "")
+	version(7)
+	if err := integration.RetrainAIRankingModelIfDue(f.Store, userID, due.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	version(7)
+}
+
+func TestAIPreAnalysisIsPairedAndProtectsWatches(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	if _, err := f.Store.InsertAIFeedbackEvents(userID, []model.AIFeedbackEvent{{EntryID: f.ID("Normal one"), Type: airanking.EventThumbDown, RequestID: "train"}}); err != nil {
+		t.Fatal(err)
+	}
+	trained, err := integration.RetrainAIRankingModel(f.Store, userID, time.Now())
+	if err != nil || trained == nil || trained.PreAnalysis == nil {
+		t.Fatal("no paired model", err)
+	}
+	entry := model.NewEntry()
+	entry.Title = "Mega sale new watch match"
+	entry.Content = "new sale"
+	entry.URL = "https://example.org/new-match"
+	entry.Hash = "new-watch-match"
+	entry.Date = time.Now()
+	if inserted, err := f.Store.InsertEntryForFeed(userID, f.FeedID, entry); err != nil || !inserted {
+		t.Fatal("insert failed", err)
+	}
+	provider, err := f.Store.Integration(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := integration.AnalyzeEntryNow(f.Store, provider, "en_US", entry); err != nil {
+		t.Fatal(err)
+	}
+	pairs := func() []airanking.PredictionPair {
+		t.Helper()
+		pairs, err := f.Store.InitialAIPredictions(userID, time.Now().Add(-time.Hour), time.Now())
+		if err != nil || len(pairs) != 1 {
+			t.Fatalf("pairs %+v %v", pairs, err)
+		}
+		return pairs
+	}
+	original := pairs()[0]
+	if original.EntryID != entry.ID || !original.WatchesEnabled || !original.WatchMatch || original.Full < 0.6 || original.PreAnalysis <= 0 || original.PreAnalysis >= 1 {
+		t.Fatalf("invalid pair: %+v", original)
+	}
+	analyses, err := f.Store.EntryAIAnalyses(userID, []int64{entry.ID})
+	if err != nil || analyses[entry.ID] == nil || analyses[entry.ID].Folded || analyses[entry.ID].PreAnalysisReject == nil {
+		t.Fatalf("watch protection failed: %+v %v", analyses, err)
+	}
+	if _, err := f.Store.InsertAIFeedbackEvents(userID, []model.AIFeedbackEvent{{EntryID: entry.ID, Type: airanking.EventThumbUp, RequestID: "want"}}); err != nil {
+		t.Fatal(err)
+	}
+	integration.ForceBackfillAISummaries(f.Store, userID, provider, "en_US")
+	if got := pairs()[0]; got != original {
+		t.Fatalf("original decision overwritten: %+v vs %+v", got, original)
+	}
+	beforeEvaluation, err := f.Store.LatestAIRankingModel(userID)
+	if err != nil || beforeEvaluation == nil || beforeEvaluation.Model.Version != trained.Version+1 || beforeEvaluation.TrainingEvents != 2 {
+		t.Fatalf("analysis did not recover persisted feedback after a missed online update: %+v %v", beforeEvaluation, err)
+	}
+	report, err := integration.BuildAIWeeklyReport(f.Store, userID, time.Now())
+	if err != nil || report.Comparison.ExplicitWanted != 1 || report.Comparison.Scored != 1 || report.Comparison.Eligible != 0 {
+		t.Fatalf("weekly report: %+v %v", report, err)
+	}
+	evaluation, err := integration.EvaluateAIRanking(f.Store, f.User, time.Now())
+	if err != nil || evaluation.Observed != report.Comparison {
+		t.Fatalf("evaluation: %+v %v", evaluation, err)
+	}
+	latest, err := f.Store.LatestAIRankingModel(userID)
+	if err != nil || latest == nil || latest.Model.Version != beforeEvaluation.Model.Version {
+		t.Fatal("evaluation changed model", err)
+	}
+}
+
+func TestGeneratedProfileNeverOverwritesManualPreferences(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	now := time.Now()
+	settings, err := f.Store.AISettings(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.InterestProfile = "- Databases"
+	settings.InterestProfileEdited = true
+	settings.WeakNegativeWeight = 1
+	if err := f.Store.UpdateAISettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Store.InsertAIFeedbackEvents(userID, []model.AIFeedbackEvent{{EntryID: f.ID("Normal one"), Type: airanking.EventThumbUp, RequestID: "want"}, {EntryID: f.ID("Normal two"), Type: airanking.EventSeenMarkedRead, RequestID: "read"}, {EntryID: f.ID("Story A copy"), Type: airanking.EventOpened, RequestID: "open"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !strings.Contains(string(body), "Normal one") || strings.Contains(string(body), "Normal two") || strings.Contains(string(body), "Story A copy") {
+			t.Errorf("incorrect explicit examples: %s %v", body, err)
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"- Databases\n- Go"}}]}`)
+	}))
+	defer server.Close()
+	provider, err := f.Store.Integration(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.AIProviderURL = server.URL
+	if err := integration.RefreshAIInterestProfileIfDue(f.Store, f.User, provider, now); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := f.Store.ClaimAIProfileRefresh(userID, now.Add(time.Minute))
+	if err != nil || claimed {
+		t.Fatal("profile refresh was not throttled", err)
+	}
+	profile, err := integration.GenerateAIInterestProfile(f.Store, f.User, provider, settings, now, true)
+	if err != nil || profile != "- Go" {
+		t.Fatal(profile, err)
+	}
+	if err := f.Store.SaveLearnedInterestProfile(settings, "- stale", now.Add(time.Minute)); err == nil {
+		t.Fatal("stale generation overwrote newer profile")
+	}
+	after, err := f.Store.AISettings(userID)
+	if err != nil || after.InterestProfile != "- Databases" || after.LearnedInterestProfile != "- Go" || after.InterestProfileGeneratedAt == nil {
+		t.Fatalf("wrong profile: %v %v", after, err)
+	}
+}
+
+func TestBatchRescorePreservesFrozenAndWatchedScores(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	frozen, watched, mutable := f.ID("Normal one"), f.ID("VPS Tokyo offer"), f.ID("Normal two")
+	if err := f.Store.FreezeEntryAIRanking(userID, []int64{frozen}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.Analyses(t)
+	score := func(id int64) int {
+		t.Helper()
+		e, err := f.Store.NewEntryQueryBuilder(userID).WithEntryIDs(id).GetEntry()
+		if err != nil || e == nil {
+			t.Fatal("missing entry", err)
+		}
+		return e.AIScore
+	}
+	frozenScore, watchedScore := score(frozen), score(watched)
+	decision := airanking.Decision{PReject: 1, RankScore: 0, Folded: true}
+	if err := f.Store.UpdateEntryAIDecisions(userID, 9, map[int64]airanking.Decision{frozen: decision, watched: decision, mutable: decision}); err != nil {
+		t.Fatal(err)
+	}
+	after := f.Analyses(t)
+	for _, id := range []int64{frozen, watched} {
+		if after[id].PReject != before[id].PReject || after[id].Folded || after[id].ModelVersion != before[id].ModelVersion {
+			t.Fatalf("protected entry changed: %+v", after[id])
+		}
+	}
+	if score(frozen) != frozenScore || score(watched) != watchedScore || score(mutable) != 1 || after[mutable].ModelVersion != 9 || !after[mutable].Folded {
+		t.Fatal("legacy or ranking score out of sync")
+	}
+}
+
+func TestInitialAIPredictionsExcludeEntriesWithEarlierFeedback(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	entry := model.NewEntry()
+	entry.Title, entry.Content = "Delayed analysis", "Received feedback before processing"
+	entry.URL, entry.Hash = "https://example.org/delayed", "delayed-analysis"
+	entry.Date = time.Now()
+	if inserted, err := f.Store.InsertEntryForFeed(userID, f.FeedID, entry); err != nil || !inserted {
+		t.Fatal("insert failed", err)
+	}
+	if _, err := f.Store.InsertAIFeedbackEvents(userID, []model.AIFeedbackEvent{
+		{EntryID: f.ID("Normal one"), Type: airanking.EventThumbDown, RequestID: "initial-training"},
+		{EntryID: entry.ID, Type: airanking.EventStarred, RequestID: "before-analysis"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := integration.RetrainAIRankingModel(f.Store, userID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	provider, err := f.Store.Integration(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := time.Now()
+	if err := integration.AnalyzeEntryNow(f.Store, provider, "en_US", entry); err != nil {
+		t.Fatal(err)
+	}
+	analyses, err := f.Store.EntryAIAnalyses(userID, []int64{entry.ID})
+	if err != nil || analyses[entry.ID] == nil || analyses[entry.ID].PreAnalysisReject == nil {
+		t.Fatal("missing prediction", err)
+	}
+	pairs, err := f.Store.InitialAIPredictions(userID, since, time.Now())
+	if err != nil || len(pairs) != 0 {
+		t.Fatalf("earlier feedback was outside report period: %+v %v", pairs, err)
+	}
+}
+
+func TestWeeklyProfileNeedsEnoughAnalyzedFeedback(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	votes := []model.AIFeedbackEvent{{EntryID: f.ID("Normal two"), Type: airanking.EventThumbUp, RequestID: "analyzed"}}
+	for i := 1; i < 20; i++ {
+		entry := model.NewEntry()
+		entry.Title = fmt.Sprintf("Awaiting analysis %d", i)
+		entry.URL = fmt.Sprintf("https://example.org/pending/%d", i)
+		entry.Hash = entry.URL
+		entry.Date = time.Now()
+		if ok, err := f.Store.InsertEntryForFeed(userID, f.FeedID, entry); err != nil || !ok {
+			t.Fatal("insert failed", err)
+		}
+		votes = append(votes, model.AIFeedbackEvent{EntryID: entry.ID, Type: airanking.EventThumbUp, RequestID: entry.URL})
+	}
+	if events, err := f.Store.InsertAIFeedbackEvents(userID, votes); err != nil || len(events) != 20 {
+		t.Fatal("missing events", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("profile generation requested with only one usable observation")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"NONE"}}]}`)
+	}))
+	defer server.Close()
+	provider, err := f.Store.Integration(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.AIProviderURL = server.URL
+	if err := integration.RefreshAIInterestProfileIfDue(f.Store, f.User, provider, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := f.Store.AISettings(userID)
+	if err != nil || settings.InterestProfileGeneratedAt != nil || settings.ProfileCheckedAt == nil {
+		t.Fatal("unexpected generation state", err)
 	}
 }

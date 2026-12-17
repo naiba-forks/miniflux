@@ -5,11 +5,12 @@ package airanking // import "miniflux.app/v2/internal/airanking"
 
 import (
 	"math"
+	"slices"
 )
 
 // FeatureSchemaVersion changes whenever FeatureNames or their encoding
 // changes. Stored models with another schema are remapped by name.
-const FeatureSchemaVersion = 3
+const FeatureSchemaVersion = 4
 
 // FeatureNames is the ordered list of model inputs. Raw embeddings are not
 // fed to the model: a few hundred labels cannot fit hundreds of weights.
@@ -217,3 +218,19 @@ var coldStartMeans = map[string]float64{
 // Prior precision: 1 means a prior standard deviation of 1 per weight, low
 // enough for a few dozen labels to move a weight noticeably.
 const coldStartPrecision = 1.0
+
+func keepFeatures(x []float64, names ...string) {
+	for i, name := range FeatureNames {
+		if !slices.Contains(names, name) {
+			x[i] = 0
+		}
+	}
+}
+
+// PreAnalysisFeatures is an allow list. In particular, cluster membership
+// and representative selection are only known after LLM analysis.
+func PreAnalysisFeatures(features []float64) []float64 {
+	x := slices.Clone(features)
+	keepFeatures(x, "bias", "neighbor_reject", "neighbor_support", "max_reject_similarity", "feed_reject", "feed_evidence", "length_short", "length_long")
+	return x
+}

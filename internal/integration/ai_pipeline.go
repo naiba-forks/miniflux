@@ -66,12 +66,38 @@ func newAIEntryProcessor(store *storage.Storage, userIntegrations *model.Integra
 		processor.embedder = ai.NewEmbeddingClient(settings.EmbeddingURL, settings.EmbeddingAPIKey, settings.EmbeddingModel)
 	}
 
-	state, err := loadAIRankingState(store, userID, settings)
+	now := time.Now()
+	latest, err := store.LatestAIRankingModel(userID)
 	if err != nil {
 		return nil, err
 	}
-	processor.ranking, processor.stats = state.model, state.stats
+	labels, err := aiTrainingLabels(store, userID, settings, now)
+	if err != nil {
+		return nil, err
+	}
+	fingerprint, err := aiLabelFingerprint(settings, labels)
+	if err != nil {
+		return nil, err
+	}
+	// Restarting can lose the pending timer, but never the saved events.
+	// Check the fingerprint here as well as when upgrading older weights.
+	if latest != nil && latest.Metrics["fingerprint"] == fingerprint {
+		processor.ranking = latest.Model
+	} else if latest != nil || len(labels) > 0 {
+		processor.ranking, err = refitAIRanking(store, userID, now, "catchup")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if processor.ranking == nil {
+		processor.ranking = airanking.NewColdStartModel()
+	}
+	facts, err := store.AIPredictionFacts(userID, labels, settings.EmbeddingModel)
+	if err != nil {
+		return nil, err
+	}
 
+	processor.stats = airanking.BuildRankingStats(labels, facts, now, settings.DecayHalfLifeDays)
 	watches, err := store.AIWatches(userID)
 	if err != nil {
 		return nil, err
@@ -89,7 +115,11 @@ func newAIEntryProcessor(store *storage.Storage, userIntegrations *model.Integra
 		}
 	}
 
-	startOfDay := time.Now().Truncate(24 * time.Hour)
+	user, err := store.UserByID(userID)
+	if err != nil || user == nil {
+		return nil, errors.New("user not found")
+	}
+	startOfDay := startOfUserDay(now, user.Timezone)
 	explored, err := store.CountAIExplorationsSince(userID, startOfDay)
 	if err != nil {
 		return nil, err
@@ -98,17 +128,8 @@ func newAIEntryProcessor(store *storage.Storage, userIntegrations *model.Integra
 	return processor, nil
 }
 
-// aiRankingState is the trained model plus statistics.
-type aiRankingState struct {
-	model  *airanking.Model
-	stats  *airanking.RankingStats
-	labels []airanking.Label
-}
-
-// loadAIRankingState builds labels and statistics from stored events and
-// returns the latest model (or the cold start prior).
-func loadAIRankingState(store *storage.Storage, userID int64, settings *model.AISettings) (*aiRankingState, error) {
-	events, err := store.AIFeedbackEvents(userID, time.Now().Add(-aiRankingEventWindow))
+func aiTrainingLabels(store *storage.Storage, userID int64, settings *model.AISettings, now time.Time) ([]airanking.Label, error) {
+	events, err := store.AIFeedbackEvents(userID, now.Add(-aiRankingEventWindow))
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +137,10 @@ func loadAIRankingState(store *storage.Storage, userID int64, settings *model.AI
 	for _, event := range events {
 		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
 	}
-	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
+	return airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight), nil
+}
+
+func loadAIStats(store *storage.Storage, userID int64, settings *model.AISettings, labels []airanking.Label, now time.Time) (*airanking.RankingStats, error) {
 	entryIDs := make([]int64, 0, len(labels))
 	for _, label := range labels {
 		entryIDs = append(entryIDs, label.EntryID)
@@ -130,24 +154,17 @@ func loadAIRankingState(store *storage.Storage, userID int64, settings *model.AI
 		facts[id] = entryFactsFromRow(row)
 	}
 
-	state := &aiRankingState{stats: airanking.BuildRankingStats(labels, facts), labels: labels}
-	stored, err := store.LatestAIRankingModel(userID)
-	if err != nil {
-		return nil, err
-	}
-	if stored != nil {
-		state.model = stored.Model
-	} else {
-		state.model = airanking.NewColdStartModel()
-	}
-	return state, nil
+	return airanking.BuildRankingStats(labels, facts, now, settings.DecayHalfLifeDays), nil
 }
 
 // toFeedbackEvent converts a stored event for training, keeping whether
 // the entry was folded when the event happened.
 func toFeedbackEvent(event model.AIFeedbackEvent) airanking.FeedbackEvent {
 	folded, _ := event.Context["folded"].(bool)
-	return airanking.FeedbackEvent{EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt, Folded: folded}
+	// Legacy single reads on the folded page were saved with folded=false.
+	folded = folded || event.Context["page"] == "ai-folded"
+	exploration, _ := event.Context["exploration"].(bool)
+	return airanking.FeedbackEvent{Exploration: exploration, EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt, Folded: folded}
 }
 
 func entryFactsFromRow(row *storage.AIEntryTrainingRow) airanking.EntryFacts {
@@ -184,15 +201,23 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 		ClusterSize:      1,
 		IsRepresentative: true,
 	}
-	_, examples := p.stats.FeatureInputFor(fact)
+	before, examples := p.stats.FeatureInputFor(fact)
+	// Observe the cheap prediction before the LLM. A high score cannot suppress
+	// a watch, a summary or a push while this policy is being evaluated.
+	var preReject *float64
+	if pre := p.ranking.PreAnalysis; pre != nil {
+		score := pre.Predict(airanking.PreAnalysisFeatures(airanking.BuildFeatures(before)))
+		preReject = &score
+	}
 
 	analysis, llmModel, err := p.llm.AnalyzeEntry(ai.AnalysisInput{
-		Title:           entry.Title,
-		Content:         entry.Content,
-		Language:        p.language,
-		InterestProfile: p.settings.InterestProfile,
-		Examples:        analysisExamples(examples),
-		Watches:         p.analysisWatches(),
+		Title:                  entry.Title,
+		Content:                entry.Content,
+		Language:               p.language,
+		InterestProfile:        p.settings.InterestProfile,
+		LearnedInterestProfile: activeLearnedProfile(p.settings, time.Now()),
+		Examples:               analysisExamples(examples),
+		Watches:                p.analysisWatches(),
 	})
 	if err != nil {
 		return err
@@ -209,7 +234,7 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 
 	matches := p.watchMatches(analysis)
 
-	input, _ := p.stats.FeatureInputFor(fact)
+	input := p.stats.FeatureInputWithNeighbors(fact, before.Neighbors)
 	decision := airanking.Decide(p.ranking, airanking.DecisionInput{
 		EntryID:            entry.ID,
 		Features:           airanking.BuildFeatures(input),
@@ -226,19 +251,20 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 	}
 
 	result := &model.EntryAIAnalysis{
-		EntryID:        entry.ID,
-		UserID:         p.userID,
-		Analysis:       *analysis,
-		LLMModel:       llmModel,
-		Embedding:      vector,
-		EmbeddingModel: p.settings.EmbeddingModel,
-		ClusterID:      clusterID,
-		PReject:        decision.PReject,
-		RankScore:      decision.RankScore,
-		Folded:         decision.Folded,
-		FoldReasons:    decision.Reasons,
-		Exploration:    decision.Exploration,
-		ModelVersion:   p.ranking.Version,
+		EntryID:           entry.ID,
+		UserID:            p.userID,
+		Analysis:          *analysis,
+		LLMModel:          llmModel,
+		Embedding:         vector,
+		EmbeddingModel:    p.settings.EmbeddingModel,
+		ClusterID:         clusterID,
+		PReject:           decision.PReject,
+		PreAnalysisReject: preReject, WatchesEnabled: len(p.watches) > 0,
+		RankScore:    decision.RankScore,
+		Folded:       decision.Folded,
+		FoldReasons:  decision.Reasons,
+		Exploration:  decision.Exploration,
+		ModelVersion: p.ranking.Version,
 	}
 	if vector == nil {
 		result.EmbeddingModel = ""
