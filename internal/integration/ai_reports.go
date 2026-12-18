@@ -80,7 +80,6 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 		return nil, err
 	}
 	report.Comparison = airanking.ComparePredictions(pairs, feedbackEvents, settings.FoldThreshold)
-	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
 	entryFeeds, err := store.AIEntryFeeds(userID, entryIDs)
 	if err != nil {
 		return nil, err
@@ -89,35 +88,17 @@ func BuildAIWeeklyReport(store *storage.Storage, userID int64, now time.Time) (*
 	if err != nil {
 		return nil, err
 	}
-	inputs := map[int64]*airanking.FeedReportInput{}
+	inputs, global := airanking.FeedOutcomes(feedbackEvents, entryFeeds)
+	list := make([]airanking.FeedReportInput, 0, len(activity))
 	for feedID, value := range activity {
-		inputs[feedID] = &airanking.FeedReportInput{FeedID: feedID, FeedTitle: value.FeedTitle, Analyzed: value.Analyzed, DuplicateOnly: value.DuplicateOnly}
-	}
-	for _, label := range labels {
-		feedID, ok := entryFeeds[label.EntryID]
-		if !ok {
-			continue
-		}
-		input, ok := inputs[feedID]
-		if !ok {
+		input := inputs[feedID]
+		if input == nil {
 			input = &airanking.FeedReportInput{FeedID: feedID}
-			inputs[feedID] = input
 		}
-		// Seen counts articles (not weights) so rates stay interpretable.
-		input.Seen++
-		input.Rejected += label.Y
-		if label.Y == 0 && label.Source != airanking.EventSeenMarkedRead {
-			input.Engaged++
-		}
-	}
-	list := make([]airanking.FeedReportInput, 0, len(inputs))
-	for _, input := range inputs {
-		if input.FeedTitle == "" {
-			continue
-		}
+		input.FeedTitle, input.Analyzed, input.DuplicateOnly = value.FeedTitle, value.Analyzed, value.DuplicateOnly
 		list = append(list, *input)
 	}
-	report.Feeds = airanking.BuildFeedReport(list, airanking.GlobalRejectRate(labels))
+	report.Feeds = airanking.BuildFeedReport(list, global)
 
 	if report.Model, err = store.LatestAIRankingModel(userID); err != nil {
 		return nil, err

@@ -195,8 +195,9 @@ type AIHealth struct {
 
 // AIRankingModelRow is a stored model version.
 type AIRankingModelRow struct {
-	Model          *airanking.Model
-	TrainedAt      time.Time
-	TrainingEvents int
-	Metrics        map[string]any
+	StoredFeatureSchema int
+	Model               *airanking.Model
+	TrainedAt           time.Time
+	TrainingEvents      int
+	Metrics             map[string]any
 }

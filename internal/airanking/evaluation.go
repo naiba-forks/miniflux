@@ -21,6 +21,10 @@ type Comparison struct {
 	Implicit            int
 	Unknown             int
 	HighRisk            int
+	FullHighRisk        int
+	FullRejected        int
+	FullWanted          int
+	FullUnconfirmed     int
 	WatchMatches        int
 	Eligible            int
 	EligibleRejected    int
@@ -65,6 +69,18 @@ func ComparePredictions(pairs []PredictionPair, events []FeedbackEvent, threshol
 			result.ExplicitWanted++
 			earlyWanted = append(earlyWanted, pair.PreAnalysis)
 			fullWanted = append(fullWanted, pair.Full)
+		}
+		// Count full-model scores independently, before watches or exploration.
+		if pair.Full >= threshold {
+			result.FullHighRisk++
+			switch {
+			case !label.Explicit():
+				result.FullUnconfirmed++
+			case label.Y == 1:
+				result.FullRejected++
+			default:
+				result.FullWanted++
+			}
 		}
 		if pair.PreAnalysis < threshold {
 			continue

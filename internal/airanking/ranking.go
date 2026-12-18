@@ -108,10 +108,11 @@ func IsValidReason(eventType, reason string) bool {
 
 // FeedbackEvent is the subset of a stored event used for training.
 type FeedbackEvent struct {
-	EntryID   int64
-	Type      string
-	Reason    string
-	CreatedAt time.Time
+	EntryID    int64
+	Type       string
+	Reason     string
+	CreatedAt  time.Time
+	SingleRead bool
 	// Folded is true when the entry was in the folded section when the
 	// event happened (recorded by the web UI).
 	Folded      bool
@@ -180,8 +181,9 @@ func resolveFeedback(events []FeedbackEvent) ([]int64, map[int64]*feedbackState)
 			s.correction = e
 			e.Folded = true
 		case EventSeenMarkedRead:
-			// Folded review is exposure only, including a single read.
-			if !e.Folded {
+			// Page clears used to overwhelm explicit votes. Only a known
+			// single action outside folded review can express weak interest.
+			if e.SingleRead && !e.Folded {
 				s.seen = e
 			}
 		default:
@@ -243,15 +245,4 @@ func DecayWeight(labelTime, now time.Time, halfLifeDays int) float64 {
 		return 1
 	}
 	return math.Pow(0.5, ageDays/float64(halfLifeDays))
-}
-
-// GlobalRejectRate returns the smoothed share of positives among labels.
-// The prior keeps early estimates near 20 percent.
-func GlobalRejectRate(labels []Label) float64 {
-	rejects, total := 0.0, 0.0
-	for _, label := range labels {
-		total += label.Weight
-		rejects += label.Weight * label.Y
-	}
-	return (rejects + 0.2*10) / (total + 10)
 }

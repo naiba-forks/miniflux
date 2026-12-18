@@ -137,7 +137,14 @@ func aiTrainingLabels(store *storage.Storage, userID int64, settings *model.AISe
 	for _, event := range events {
 		feedbackEvents = append(feedbackEvents, toFeedbackEvent(event))
 	}
-	return airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight), nil
+	labels := airanking.BuildLabels(feedbackEvents, settings.WeakNegativeWeight)
+	for _, label := range labels {
+		if label.Explicit() {
+			return labels, nil
+		}
+	}
+	// No implicit budget yet. Avoid loading vectors and refitting each batch.
+	return nil, nil
 }
 
 func loadAIStats(store *storage.Storage, userID int64, settings *model.AISettings, labels []airanking.Label, now time.Time) (*airanking.RankingStats, error) {
@@ -164,7 +171,7 @@ func toFeedbackEvent(event model.AIFeedbackEvent) airanking.FeedbackEvent {
 	// Legacy single reads on the folded page were saved with folded=false.
 	folded = folded || event.Context["page"] == "ai-folded"
 	exploration, _ := event.Context["exploration"].(bool)
-	return airanking.FeedbackEvent{Exploration: exploration, EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt, Folded: folded}
+	return airanking.FeedbackEvent{SingleRead: event.Context["source"] == model.AISeenSourceSingle, Exploration: exploration, EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt, Folded: folded}
 }
 
 func entryFactsFromRow(row *storage.AIEntryTrainingRow) airanking.EntryFacts {

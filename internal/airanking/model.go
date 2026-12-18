@@ -48,6 +48,13 @@ func NewColdStartModel() *Model {
 	for i, name := range FeatureNames {
 		m.Mean[i] = coldStartMeans[name]
 		m.Precision[i] = coldStartPrecision
+		// Votes are self-selected. A run of dislikes provides little evidence
+		// about the base rate or the value of an entire article format.
+		if name == "bias" {
+			m.Precision[i] = 16
+		} else if m.Mean[i] == 0 {
+			m.Precision[i] = 4
+		}
 	}
 	return m
 }
@@ -98,7 +105,7 @@ func (m *Model) PredictSampled(x []float64, seed uint64) float64 {
 	z := 0.0
 	for i := range m.Mean {
 		w := m.Mean[i] + rng.NormFloat64()/math.Sqrt(m.Precision[i])
-		z += w * x[i]
+		z += constrainedWeight(m.Names[i], w) * x[i]
 	}
 	return sigmoid(z)
 }
@@ -123,6 +130,19 @@ func FitRanking(samples []Sample) (*Model, error) {
 	}
 	fitted.PreAnalysis, err = Fit(NewColdStartModel(), before)
 	return fitted, err
+}
+
+// With sparse, one-sided feedback the model learned to reward low
+// originality. A directional feature may lose influence but never reverse.
+func constrainedWeight(name string, value float64) float64 {
+	switch name {
+	case "info_density", "originality", "writing_quality":
+		return min(0, value)
+	case "llm_reject", "promotional", "type_promotion", "clickbait", "neighbor_reject", "max_reject_similarity", "feed_reject", "topic_reject", "duplicate_member":
+		return max(0, value)
+	default:
+		return value
+	}
 }
 
 // Fit computes the MAP weights from the prior and all samples with Newton's
@@ -165,6 +185,15 @@ func Fit(prior *Model, samples []Sample) (*Model, error) {
 				}
 			}
 		}
+		// Hold active bounds fixed while solving for the free coordinates.
+		for i, name := range prior.Names {
+			if w[i] == 0 && constrainedWeight(name, -gradient[i]) == 0 && gradient[i] != 0 {
+				for j := range w {
+					hessian[i][j], hessian[j][i] = 0, 0
+				}
+				hessian[i][i], gradient[i] = 1, 0
+			}
+		}
 		step, err := solveLinearSystem(hessian, gradient)
 		if err != nil {
 			return nil, err
@@ -177,7 +206,7 @@ func Fit(prior *Model, samples []Sample) (*Model, error) {
 		scale := 1.0
 		for attempt := 0; attempt < 30; attempt++ {
 			for i := range w {
-				candidate[i] = w[i] - scale*step[i]
+				candidate[i] = constrainedWeight(prior.Names[i], w[i]-scale*step[i])
 			}
 			if negativeLogPosterior(prior, samples, candidate) <= current+1e-12 {
 				break

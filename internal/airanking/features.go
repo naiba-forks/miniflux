@@ -10,7 +10,7 @@ import (
 
 // FeatureSchemaVersion changes whenever FeatureNames or their encoding
 // changes. Stored models with another schema are remapped by name.
-const FeatureSchemaVersion = 4
+const FeatureSchemaVersion = 5
 
 // FeatureNames is the ordered list of model inputs. Raw embeddings are not
 // fed to the model: a few hundred labels cannot fit hundreds of weights.
@@ -28,12 +28,9 @@ var FeatureNames = []string{
 	"type_opinion",
 	"type_promotion",
 	"neighbor_reject",
-	"neighbor_support",
 	"max_reject_similarity",
 	"feed_reject",
-	"feed_evidence",
 	"topic_reject",
-	"topic_evidence",
 	"duplicate_member",
 	"cluster_size",
 	"length_short",
@@ -107,9 +104,10 @@ func BuildFeatures(input FeatureInput) []float64 {
 	}
 
 	set("bias", 1)
-	set("clickbait", centeredOrdinal(a.Clickbait))
+	// Absence of advertising or clickbait must not offset low quality.
+	set("clickbait", max(0, centeredOrdinal(a.Clickbait)))
 	set("info_density", centeredOrdinal(a.InfoDensity))
-	set("promotional", centeredOrdinal(a.Promotional))
+	set("promotional", max(0, centeredOrdinal(a.Promotional)))
 	set("originality", centeredOrdinal(a.Originality))
 	set("writing_quality", centeredOrdinal(a.WritingQuality))
 	set("llm_reject", (float64(a.RejectLikelihood)/100-0.5)*2)
@@ -117,28 +115,26 @@ func BuildFeatures(input FeatureInput) []float64 {
 		set(name, 1)
 	}
 
+	// Sample counts already control shrinkage. As independent features they
+	// rewarded high-volume feeds regardless of reader preference.
 	neighborRate := (input.Neighbors.WeightedRejects + neighborPriorStrength*global) / (input.Neighbors.WeightedTotal + neighborPriorStrength)
 	set("neighbor_reject", logitDifference(neighborRate, global))
-	set("neighbor_support", math.Min(input.Neighbors.WeightedTotal, 5)/5)
 	if input.Neighbors.MaxRejectSimilarity > 0.5 {
 		set("max_reject_similarity", math.Min((input.Neighbors.MaxRejectSimilarity-0.5)/0.5, 1))
 	}
 
 	set("feed_reject", logitDifference(betaMean(input.Feed, global), global))
-	set("feed_evidence", evidence(input.Feed.Total))
 
 	// Use the topic with the strongest evidence of rejection among the
 	// article's topics; an article is unwanted if any of its topics is.
-	topicReject, topicEvidence := 0.0, 0.0
+	topicReject := 0.0
 	for _, topic := range input.Topics {
 		value := logitDifference(betaMean(topic, global), global)
 		if value > topicReject {
 			topicReject = value
 		}
-		topicEvidence = math.Max(topicEvidence, evidence(topic.Total))
 	}
 	set("topic_reject", topicReject)
-	set("topic_evidence", topicEvidence)
 
 	if input.ClusterSize > 1 && !input.IsRepresentative {
 		set("duplicate_member", 1)
@@ -166,10 +162,6 @@ func betaMean(stats RateStats, global float64) float64 {
 // BetaMean exposes the shrunk reject rate for reports.
 func BetaMean(stats RateStats, global float64) float64 {
 	return betaMean(stats, clampProbability(global))
-}
-
-func evidence(total float64) float64 {
-	return math.Min(math.Log1p(total)/math.Log(100), 1)
 }
 
 func logitDifference(rate, global float64) float64 {
@@ -200,14 +192,13 @@ func sigmoid(z float64) float64 {
 // feedback exists. Features without an obvious direction start at zero and
 // are learned from data. Unsupported LLM judgments lose weight over time.
 var coldStartMeans = map[string]float64{
-	"bias":                  -1.0,
+	"bias":                  -2.0,
 	"clickbait":             1.2,
-	"info_density":          -0.8,
-	"promotional":           1.0,
+	"info_density":          -1.2,
+	"promotional":           0.6,
 	"originality":           -0.5,
-	"writing_quality":       -0.7,
+	"writing_quality":       -0.9,
 	"llm_reject":            1.5,
-	"type_promotion":        0.8,
 	"neighbor_reject":       1.5,
 	"max_reject_similarity": 1.0,
 	"feed_reject":           1.0,
@@ -231,6 +222,6 @@ func keepFeatures(x []float64, names ...string) {
 // and representative selection are only known after LLM analysis.
 func PreAnalysisFeatures(features []float64) []float64 {
 	x := slices.Clone(features)
-	keepFeatures(x, "bias", "neighbor_reject", "neighbor_support", "max_reject_similarity", "feed_reject", "feed_evidence", "length_short", "length_long")
+	keepFeatures(x, "bias", "neighbor_reject", "max_reject_similarity", "feed_reject", "length_short", "length_long")
 	return x
 }

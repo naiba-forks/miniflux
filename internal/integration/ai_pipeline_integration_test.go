@@ -6,9 +6,9 @@ package integration_test
 import (
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,8 +187,8 @@ func TestAIFeedbackTrainsTheModel(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if latest == nil {
-		t.Fatal("feedback must create an online model version")
+	if latest == nil || latest.TrainingEvents != 1 {
+		t.Fatal("only the explicit vote should train the model")
 	}
 
 	retrained, err := integration.RetrainAIRankingModel(f.Store, f.User.ID, time.Now())
@@ -271,7 +271,7 @@ func TestRankingResetsAfterLastLabelRemoved(t *testing.T) {
 		if err != nil || m == nil {
 			t.Fatalf("expected persisted model for reason %q: %v", reason, err)
 		}
-		if (m.Precision[0] == 1) != (i == 1) {
+		if (m.Precision[0] == airanking.NewColdStartModel().Precision[0]) != (i == 1) {
 			t.Fatalf("wrong precision %v", m.Precision[0])
 		}
 	}
@@ -314,7 +314,8 @@ func TestAIOnlineFeedbackReplacesPreviousObservation(t *testing.T) {
 	}
 	record("reason", airanking.EventThumbDown, airanking.ReasonLowQuality)
 	corrected := version(2)
-	if corrected.TrainingEvents != 1 || corrected.Model.Precision[0] > 1.25 || corrected.Model.Precision[0] <= 1 {
+	prior := airanking.NewColdStartModel()
+	if corrected.TrainingEvents != 1 || corrected.Model.Precision[0] > prior.Precision[0]+.25 || corrected.Model.Precision[0] <= prior.Precision[0] {
 		t.Fatal("reason was counted more than once")
 	}
 	record("read", airanking.EventSeenMarkedRead, "")
@@ -324,15 +325,15 @@ func TestAIOnlineFeedbackReplacesPreviousObservation(t *testing.T) {
 	record("reverse", airanking.EventThumbUp, "")
 	record("withdraw", airanking.EventThumbUpRevoked, "")
 	fallback := version(3)
-	if fallback.TrainingEvents != 1 || fallback.Model.Precision[0] > 1.076 {
-		t.Fatalf("expected one weak read: %+v", fallback)
+	if fallback.TrainingEvents != 0 || fallback.Model.PreAnalysis != nil || !slices.Equal(fallback.Model.Mean, prior.Mean) || !slices.Equal(fallback.Model.Precision, prior.Precision) {
+		t.Fatalf("unattributed read survived withdrawal: %+v", fallback)
 	}
 	record("star", airanking.EventStarred, "")
 	version(4)
 	record("unstar", airanking.EventUnstarred, "")
 	restored := version(5)
-	if math.Abs(restored.Model.Mean[0]-fallback.Model.Mean[0]) > 1e-6 {
-		t.Fatal("unstar did not restore the weak observation")
+	if restored.TrainingEvents != 0 || !slices.Equal(restored.Model.Mean, prior.Mean) || !slices.Equal(restored.Model.Precision, prior.Precision) {
+		t.Fatal("unstar did not restore the prior")
 	}
 	// A previous-day due time falls before the just-created online model.
 	loc, err := time.LoadLocation(f.User.Timezone)
@@ -576,5 +577,72 @@ func TestWeeklyProfileNeedsEnoughAnalyzedFeedback(t *testing.T) {
 	settings, err := f.Store.AISettings(userID)
 	if err != nil || settings.InterestProfileGeneratedAt != nil || settings.ProfileCheckedAt == nil {
 		t.Fatal("unexpected generation state", err)
+	}
+}
+
+func TestAIPageReadsAreExposureOnly(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	ids := []int64{f.ID("Normal one"), f.ID("Normal two")}
+	seen := &model.AISeenContext{Source: model.AISeenSourcePage, RequestID: "digest-page", PageName: "ai-digest"}
+	if err := integration.RecordAISeenEntries(f.Store, userID, seen, ids); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if row, err := f.Store.LatestAIRankingModel(userID); err != nil || row != nil {
+		t.Fatal("page queued training", row, err)
+	}
+	if m, err := integration.RetrainAIRankingModel(f.Store, userID, time.Now()); err != nil || m != nil {
+		t.Fatal("page entered historical training", m, err)
+	}
+	report, err := integration.BuildAIWeeklyReport(f.Store, userID, time.Now())
+	if err != nil || report.Metrics.VisibleSeen != 2 || len(report.Feeds) != 1 || report.Feeds[0].Seen != 2 || report.Feeds[0].EngageRate != 0 {
+		t.Fatalf("missing exposure: %+v %v", report, err)
+	}
+}
+
+func TestRankingUpgradeRebuildsSameDayWithSingleReadsOnly(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	location, err := time.LoadLocation(f.User.Timezone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().In(location).AddDate(0, 0, 1)
+	due := time.Date(now.Year(), now.Month(), now.Day(), 4, 0, 0, 0, location)
+	old := airanking.NewColdStartModel()
+	old.FeatureSchemaVersion--
+	old.Mean[0] = 10
+	version, err := f.Store.SaveAIRankingModel(userID, old, 100, map[string]any{"last_nightly": due.Format(time.DateOnly)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := []int64{f.ID("Story A first"), f.ID("Story A copy")}
+	if err := integration.RecordAISeenEntries(f.Store, userID, &model.AISeenContext{Source: model.AISeenSourceSingle, RequestID: "mislabeled-batch"}, cleared); err != nil {
+		t.Fatal(err)
+	}
+	var batch []model.AIFeedbackRequest
+	for _, id := range cleared {
+		batch = append(batch, model.AIFeedbackRequest{EntryID: id, RequestID: fmt.Sprintf("read-%d", id), EventType: airanking.EventSeenMarkedRead, Context: map[string]any{"source": model.AISeenSourceSingle}})
+	}
+	if events, err := integration.RecordAIFeedback(f.Store, userID, batch); err != nil || len(events) != 2 || events[0].Context["source"] != model.AISeenSourcePage || events[1].Context["source"] != model.AISeenSourcePage {
+		t.Fatal(events, err)
+	}
+	events, err := f.Store.InsertAIFeedbackEvents(userID, []model.AIFeedbackEvent{
+		{EntryID: f.ID("Normal one"), RequestID: "single", Type: airanking.EventSeenMarkedRead, Context: map[string]any{"source": model.AISeenSourceSingle}},
+		{EntryID: f.ID("Normal two"), RequestID: "vote", Type: airanking.EventThumbUp},
+		{EntryID: f.ID("Junk buy now"), RequestID: "review", Type: airanking.EventSeenMarkedRead, Context: map[string]any{"source": model.AISeenSourceSingle, "page": "ai-folded"}},
+	})
+	if err != nil || len(events) != 3 {
+		t.Fatal(events, err)
+	}
+	for _, at := range []time.Time{due, due.Add(time.Hour)} {
+		if err := integration.RetrainAIRankingModelIfDue(f.Store, userID, at); err != nil {
+			t.Fatal(err)
+		}
+		latest, err := f.Store.LatestAIRankingModel(userID)
+		if err != nil || latest == nil || latest.StoredFeatureSchema != airanking.FeatureSchemaVersion || latest.Model.Version != version+1 || latest.TrainingEvents != 2 || latest.Model.Mean[0] >= 0 || latest.Model.PreAnalysis == nil {
+			t.Fatalf("upgrade retrain: %+v %v", latest, err)
+		}
 	}
 }

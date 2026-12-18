@@ -21,7 +21,7 @@ type WeeklyMetrics struct {
 	ExplorationRate  float64        `json:"exploration_rate"`
 	ThumbDownReasons map[string]int `json:"thumb_down_reasons"`
 	// RankingAUC is the probability that a displayed article the user
-	// rejected had a higher P(reject) than one without a recorded rejection. 0.5 is a
+	// rejected had a higher P(reject) than one explicitly wanted. 0.5 is a
 	// random ranking. It is valid only when RankingAUCAvailable is true.
 	RankingAUC          float64 `json:"ranking_auc"`
 	RankingAUCAvailable bool    `json:"ranking_auc_available"`
@@ -65,7 +65,7 @@ func ComputeWeeklyMetrics(events []FeedbackEvent, pReject map[int64]float64) Wee
 				m.ExplorationHits++
 			}
 		}
-		if p, ok := pReject[id]; ok {
+		if p, ok := pReject[id]; ok && l.Explicit() {
 			if l.Y == 1 {
 				rejected = append(rejected, p)
 			} else {
@@ -113,6 +113,35 @@ type FeedReportInput struct {
 	Seen          float64
 	Rejected      float64
 	Engaged       int
+}
+
+// FeedOutcomes counts page clears as exposure without turning them into
+// training labels. Count each article once even after a later vote.
+func FeedOutcomes(events []FeedbackEvent, feeds map[int64]int64) (map[int64]*FeedReportInput, float64) {
+	ids, states := resolveFeedback(events)
+	inputs := map[int64]*FeedReportInput{}
+	var global RateStats
+	for _, id := range ids {
+		s := states[id]
+		label := s.label(1)
+		feedID, ok := feeds[id]
+		if !ok || (!s.visible && label.Weight == 0) {
+			continue
+		}
+		input := inputs[feedID]
+		if input == nil {
+			input = &FeedReportInput{FeedID: feedID}
+			inputs[feedID] = input
+		}
+		input.Seen++
+		input.Rejected += label.Y
+		global.Total++
+		global.Rejects += label.Y
+		if label.Weight > 0 && label.Y == 0 && label.Source != EventSeenMarkedRead {
+			input.Engaged++
+		}
+	}
+	return inputs, smoothedRate(global)
 }
 
 // Feed report suggestions. They are hints; the reader never changes

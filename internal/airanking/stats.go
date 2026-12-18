@@ -34,9 +34,8 @@ type RankingStats struct {
 	facts            map[int64]EntryFacts
 }
 
-// Keep a bounded reference set for nearest-neighbor retrieval. All labels
-// still train both models and the feed/topic statistics. Reserve space for
-// explicit feedback even when a reader clears thousands of entries at once.
+// Keep a bounded reference set for nearest-neighbor retrieval. Reserve space for
+// explicit votes even when a reader opens thousands of entries.
 const neighborReferencesPerGroup = 256
 
 func labelsByRecency(labels []Label) []Label {
@@ -64,22 +63,72 @@ func PredictionReferenceIDs(labels []Label, available map[int64]bool) []int64 {
 	return ids
 }
 
-func BuildRankingStats(labels []Label, facts map[int64]EntryFacts, now time.Time, halfLifeDays int) *RankingStats {
-	stats := &RankingStats{Feeds: map[int64]RateStats{}, Topics: map[string]RateStats{}, labels: make(map[int64]Label, len(labels)), facts: facts}
+type trainingLabel struct {
+	Label
+	promptExample bool
+}
+
+// Bound implicit evidence after decay and after removing missing articles.
+// A quarter of explicit weight is at most one fifth of total weight.
+// Apply the budget before any feed, topic, vector or model consumes it.
+func trainingLabels(labels []Label, facts map[int64]EntryFacts, now time.Time, halfLifeDays int) []trainingLabel {
 	ordered := labelsByRecency(labels)
-	counts := map[bool]int{}
-	for _, label := range ordered {
-		fact, ok := facts[label.EntryID]
-		if !ok {
+	var wanted, rejected, implicit float64
+	for i := range ordered {
+		l := &ordered[i]
+		if _, ok := facts[l.EntryID]; !ok {
+			l.Weight = 0
 			continue
 		}
-		// Decay exactly once, before any consumer sees the evidence.
-		label.Weight *= DecayWeight(label.Time, now, halfLifeDays)
+		l.Weight *= DecayWeight(l.Time, now, halfLifeDays)
+		if !l.Explicit() {
+			implicit += l.Weight
+		} else if l.Y == 1 {
+			rejected += l.Weight
+		} else {
+			wanted += l.Weight
+		}
+	}
+	// Votes are self-selected. Limit excess evidence from either side
+	// before allocating the implicit budget, including for neighbor votes.
+	const maxExcess = 5.0
+	keptRejected, keptWanted := min(rejected, wanted+maxExcess), min(wanted, rejected+maxExcess)
+	explicit := keptRejected + keptWanted
+	scale := 1.0
+	if implicit > explicit/4 {
+		scale = explicit / 4 / implicit
+	}
+	usable := make([]trainingLabel, 0, len(ordered))
+	for _, l := range ordered {
+		// Prompt eligibility depends on age, not the class distribution.
+		example := l.Explicit() && l.Weight >= .25
+		if !l.Explicit() {
+			l.Weight *= scale
+		} else if l.Y == 1 && rejected > keptRejected {
+			l.Weight *= keptRejected / rejected
+		} else if l.Y == 0 && wanted > keptWanted {
+			l.Weight *= keptWanted / wanted
+		}
+		if l.Weight > 0 {
+			usable = append(usable, trainingLabel{l, example})
+		}
+	}
+	return usable
+}
+
+func BuildRankingStats(labels []Label, facts map[int64]EntryFacts, now time.Time, halfLifeDays int) *RankingStats {
+	stats := &RankingStats{Feeds: map[int64]RateStats{}, Topics: map[string]RateStats{}, labels: make(map[int64]Label, len(labels)), facts: facts}
+	counts := map[bool]int{}
+	for _, weighted := range trainingLabels(labels, facts, now, halfLifeDays) {
+		label := weighted.Label
+		fact := facts[label.EntryID]
 		stats.labels[label.EntryID] = label
 		stats.order = append(stats.order, label.EntryID)
-		stats.global = addLabel(stats.global, label)
-		stats.Feeds[fact.FeedID] = addLabel(stats.Feeds[fact.FeedID], label)
+		// A poorly written article says nothing about the reader's
+		// interest in its source, topics or similar articles.
 		if label.topicPreference() {
+			stats.global = addLabel(stats.global, label)
+			stats.Feeds[fact.FeedID] = addLabel(stats.Feeds[fact.FeedID], label)
 			for _, topic := range fact.Analysis.Topics {
 				stats.Topics[topic] = addLabel(stats.Topics[topic], label)
 			}
@@ -87,7 +136,7 @@ func BuildRankingStats(labels []Label, facts map[int64]EntryFacts, now time.Time
 		explicit := label.Explicit()
 		if len(fact.Vector) > 0 && counts[explicit] < neighborReferencesPerGroup {
 			counts[explicit]++
-			stats.Neighbors = append(stats.Neighbors, LabeledNeighbor{EntryID: label.EntryID, Title: fact.Title, Vector: fact.Vector, Y: label.Y, Reason: label.Reason, Weight: label.Weight, Explicit: explicit && label.Weight >= 0.25})
+			stats.Neighbors = append(stats.Neighbors, LabeledNeighbor{EntryID: label.EntryID, Title: fact.Title, Vector: fact.Vector, Y: label.Y, Reason: label.Reason, Weight: label.Weight, Explicit: weighted.promptExample})
 		}
 	}
 	stats.GlobalRejectRate = smoothedRate(stats.global)
@@ -132,7 +181,7 @@ func (s *RankingStats) FeatureInputWithNeighbors(fact EntryFacts, neighbors Neig
 		ContentLength:    fact.ContentLength,
 	}
 	own, labeled := s.labels[fact.EntryID]
-	if labeled {
+	if labeled && own.topicPreference() {
 		input.Feed = subtractLabel(input.Feed, own)
 		input.GlobalRejectRate = smoothedRate(subtractLabel(s.global, own))
 	}
@@ -177,13 +226,11 @@ func (s *RankingStats) TrainingSamples() []Sample {
 				// or poor writing to every article about the same subject.
 				switch label.Reason {
 				case ReasonLowQuality:
-					keepFeatures(x, "bias", "clickbait", "info_density", "originality", "writing_quality", "llm_reject", "feed_reject")
+					keepFeatures(x, "bias", "clickbait", "info_density", "originality", "writing_quality", "llm_reject")
 				case ReasonPromotional:
-					keepFeatures(x, "bias", "promotional", "type_promotion", "llm_reject", "feed_reject")
+					keepFeatures(x, "promotional", "type_promotion")
 				case ReasonNotInterested:
-					for _, name := range []string{"clickbait", "info_density", "originality", "writing_quality", "promotional"} {
-						x[featureIndex[name]] = 0
-					}
+					keepFeatures(x, "bias", "neighbor_reject", "max_reject_similarity", "feed_reject", "topic_reject")
 				}
 				samples[i] = Sample{X: x, preAnalysis: before, Y: label.Y, Weight: label.Weight}
 			}

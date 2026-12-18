@@ -313,7 +313,7 @@ func TestAISettingsSaveAndPushTest(t *testing.T) {
 	}
 
 	page := client.get("/ai-settings")
-	if !strings.Contains(page, `id="ai-learned-profile"`) || !strings.Contains(page, "Release notes") || strings.Contains(page, "%!") || !strings.Contains(page, "Pre-analysis comparison") {
+	if !strings.Contains(page, `id="ai-learned-profile"`) || !strings.Contains(page, "Release notes") || strings.Contains(page, "%!") || !strings.Contains(page, "Pre-analysis comparison") || !strings.Contains(page, "at most 20% of training weight") || !strings.Contains(page, "Full model scores reached the threshold") {
 		t.Error("missing or malformed profile/comparison")
 	}
 	values.Set("learned_interest_profile", "")

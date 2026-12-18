@@ -696,9 +696,9 @@ func (s *Storage) LatestAIRankingModel(userID int64) (*model.AIRankingModelRow, 
 	row := &model.AIRankingModelRow{}
 	var version int64
 	err := s.db.QueryRow(`
-		SELECT version, weights, trained_at, training_events, metrics FROM ai_ranking_models
+		SELECT version, feature_schema_version, weights, trained_at, training_events, metrics FROM ai_ranking_models
 		WHERE user_id=$1 ORDER BY version DESC LIMIT 1
-	`, userID).Scan(&version, &weightsJSON, &row.TrainedAt, &row.TrainingEvents, &metricsJSON)
+	`, userID).Scan(&version, &row.StoredFeatureSchema, &weightsJSON, &row.TrainedAt, &row.TrainingEvents, &metricsJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -733,7 +733,7 @@ func (s *Storage) SaveAIRankingModel(userID int64, m *airanking.Model, trainingE
 		INSERT INTO ai_ranking_models (user_id, version, feature_schema_version, weights, training_events, metrics)
 		SELECT $1, COALESCE(max(version), 0) + 1, $2, $3, $4, $5 FROM ai_ranking_models WHERE user_id=$1
 		RETURNING version
-	`, userID, airanking.FeatureSchemaVersion, weightsJSON, trainingEvents, metricsJSON).Scan(&version)
+	`, userID, m.FeatureSchemaVersion, weightsJSON, trainingEvents, metricsJSON).Scan(&version)
 	if err != nil {
 		return 0, fmt.Errorf("store: unable to save AI ranking model: %v", err)
 	}

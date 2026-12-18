@@ -123,7 +123,8 @@
         <details>
             <summary>{{ t "page.ai_settings.ranking_advanced" }}</summary>
             <label for="form-weak-negative">{{ t "page.ai_settings.weak_negative_weight" }}</label>
-            <input type="number" name="weak_negative_weight" id="form-weak-negative" value="{{ .settings.WeakNegativeWeight }}" min="0" max="1" step="0.05">
+            <input type="number" name="weak_negative_weight" id="form-weak-negative" aria-describedby="weak-negative-help" value="{{ .settings.WeakNegativeWeight }}" min="0" max="1" step="0.05">
+            <p class="form-help" id="weak-negative-help">{{ t "page.ai_settings.weak_negative_weight_help" }}</p>
             <label for="form-half-life">{{ t "page.ai_settings.decay_half_life_days" }}</label>
             <input type="number" name="decay_half_life_days" id="form-half-life" value="{{ .settings.DecayHalfLifeDays }}" min="1" max="3650">
             <label for="form-exploration">{{ t "page.ai_settings.daily_exploration_limit" }}</label>
@@ -223,6 +224,7 @@
         <summary>{{ t "page.ai_settings.comparison" }}</summary>
         <p class="form-help">{{ t "page.ai_settings.comparison_help" }}</p>
         <p>{{ t "page.ai_settings.comparison_counts" .Scored .ExplicitRejected .ExplicitWanted .Implicit .Unknown }}</p>
+        <p>{{ t "page.ai_settings.comparison_full" .FullHighRisk .FullRejected .FullWanted .FullUnconfirmed }}</p>
         <p>{{ t "page.ai_settings.comparison_risk" .HighRisk .WatchMatches .Eligible .EligibleWanted .EligibleUnconfirmed }}</p>
         <p>{{ if .AUCAvailable }}{{ t "page.ai_settings.comparison_auc" (printf "%.2f" .PreAnalysisAUC) (printf "%.2f" .FullAUC) }}{{ else }}{{ t "page.ai_settings.comparison_insufficient" }}{{ end }}</p>
     </details>

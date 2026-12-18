@@ -111,7 +111,7 @@ func TestFitRankingObservationsAndReset(t *testing.T) {
 func TestThompsonSamplingIsReproducibleAndOnlyUnfolds(t *testing.T) {
 	model := NewColdStartModel()
 	model.Version = 3
-	x := BuildFeatures(FeatureInput{Analysis: &Analysis{Summary: "s", ContentType: ContentTypeOther, Clickbait: 2, InfoDensity: 1, Promotional: 2, Originality: 1, WritingQuality: 1, RejectLikelihood: 60}, GlobalRejectRate: 0.2, ContentLength: 1000})
+	x := BuildFeatures(FeatureInput{Analysis: &Analysis{Summary: "s", ContentType: ContentTypeOther, Clickbait: 2, InfoDensity: 1, Promotional: 2, Originality: 1, WritingQuality: 1, RejectLikelihood: 70}, GlobalRejectRate: 0.2, ContentLength: 1000})
 	if model.PredictSampled(x, 42) != model.PredictSampled(x, 42) {
 		t.Fatal("same seed must give the same draw")
 	}
@@ -144,12 +144,12 @@ func TestThompsonSamplingIsReproducibleAndOnlyUnfolds(t *testing.T) {
 func TestBuildLabelsRules(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	events := []FeedbackEvent{
-		{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: base},
+		{EntryID: 1, Type: EventSeenMarkedRead, SingleRead: true, CreatedAt: base},
 		{EntryID: 1, Type: EventThumbDown, Reason: ReasonLowQuality, CreatedAt: base.Add(time.Minute)},
 		{EntryID: 2, Type: EventThumbDown, CreatedAt: base},
 		{EntryID: 2, Type: EventThumbDownRevoked, CreatedAt: base.Add(time.Minute)},
-		{EntryID: 2, Type: EventSeenMarkedRead, CreatedAt: base.Add(2 * time.Minute)},
-		{EntryID: 3, Type: EventSeenMarkedRead, CreatedAt: base},
+		{EntryID: 2, Type: EventSeenMarkedRead, SingleRead: true, CreatedAt: base.Add(2 * time.Minute)},
+		{EntryID: 3, Type: EventSeenMarkedRead, SingleRead: true, CreatedAt: base},
 		{EntryID: 3, Type: EventStarred, CreatedAt: base.Add(time.Minute)},
 		{EntryID: 4, Type: EventFoldedExpanded, CreatedAt: base},
 		// Stored by the removed deals feature; old rows stay in the database.
@@ -308,9 +308,9 @@ func TestQuestionContentTypeAndReason(t *testing.T) {
 func TestSeenFoldedEntriesAreNotLabels(t *testing.T) {
 	now := time.Now()
 	labels := BuildLabels([]FeedbackEvent{
-		{EntryID: 1, Type: EventSeenMarkedRead, Folded: true, CreatedAt: now},
-		{EntryID: 2, Type: EventSeenMarkedRead, CreatedAt: now},
-		{EntryID: 3, Type: EventSeenMarkedRead, Folded: true, CreatedAt: now},
+		{EntryID: 1, Type: EventSeenMarkedRead, SingleRead: true, Folded: true, CreatedAt: now},
+		{EntryID: 2, Type: EventSeenMarkedRead, SingleRead: true, CreatedAt: now},
+		{EntryID: 3, Type: EventSeenMarkedRead, SingleRead: true, Folded: true, CreatedAt: now},
 		{EntryID: 3, Type: EventUnfoldCorrection, Folded: true, CreatedAt: now.Add(time.Second)},
 	}, 0.3)
 	got := map[int64]Label{}
@@ -377,7 +377,7 @@ func TestKeepWatchMatchesDropsUnknownAndDuplicates(t *testing.T) {
 func TestThumbUpIsAStrongNegativeAndExcludesThumbDown(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	events := []FeedbackEvent{
-		{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: base},
+		{EntryID: 1, Type: EventSeenMarkedRead, SingleRead: true, CreatedAt: base},
 		{EntryID: 1, Type: EventThumbUp, CreatedAt: base.Add(time.Minute)},
 		{EntryID: 2, Type: EventThumbDown, Reason: ReasonNotInterested, CreatedAt: base},
 		{EntryID: 2, Type: EventThumbUp, CreatedAt: base.Add(time.Minute)},
@@ -385,7 +385,7 @@ func TestThumbUpIsAStrongNegativeAndExcludesThumbDown(t *testing.T) {
 		{EntryID: 3, Type: EventThumbDown, Reason: ReasonPromotional, CreatedAt: base.Add(time.Minute)},
 		{EntryID: 4, Type: EventThumbUp, CreatedAt: base},
 		{EntryID: 4, Type: EventThumbUpRevoked, CreatedAt: base.Add(time.Minute)},
-		{EntryID: 4, Type: EventSeenMarkedRead, CreatedAt: base.Add(2 * time.Minute)},
+		{EntryID: 4, Type: EventSeenMarkedRead, SingleRead: true, CreatedAt: base.Add(2 * time.Minute)},
 	}
 	got := map[int64]Label{}
 	for _, label := range BuildLabels(events, 0.3) {
@@ -408,7 +408,7 @@ func TestThumbUpIsAStrongNegativeAndExcludesThumbDown(t *testing.T) {
 func TestDuplicateThumbDownIsNotALabel(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	events := []FeedbackEvent{
-		{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: base},
+		{EntryID: 1, Type: EventSeenMarkedRead, SingleRead: true, CreatedAt: base},
 		{EntryID: 1, Type: EventThumbDown, Reason: ReasonDuplicate, CreatedAt: base.Add(time.Minute)},
 		{EntryID: 2, Type: EventThumbDown, CreatedAt: base},
 		{EntryID: 2, Type: EventThumbDown, Reason: ReasonDuplicate, CreatedAt: base.Add(time.Minute)},
@@ -450,7 +450,7 @@ func TestWeeklyMetricsRankingAUCAndDuplicates(t *testing.T) {
 		pReject[id] = 0.8
 	}
 	for id := int64(11); id <= 14; id++ {
-		events = append(events, FeedbackEvent{EntryID: id, Type: EventSeenMarkedRead})
+		events = append(events, FeedbackEvent{EntryID: id, Type: EventSeenMarkedRead, SingleRead: id%2 == 0})
 		pReject[id] = 0.1
 	}
 	events = append(events, FeedbackEvent{EntryID: 15, Type: EventThumbUp})
@@ -462,6 +462,13 @@ func TestWeeklyMetricsRankingAUCAndDuplicates(t *testing.T) {
 	if metrics.VisibleSeen != 11 || metrics.VisibleRejected != 5 {
 		t.Fatalf("visible = %d rejected = %d, want 11 and 5", metrics.VisibleSeen, metrics.VisibleRejected)
 	}
+	if metrics.RankingAUCAvailable {
+		t.Fatal("implicit and page reads counted as explicit votes")
+	}
+	for id := int64(11); id <= 14; id++ {
+		events = append(events, FeedbackEvent{EntryID: id, Type: EventThumbUp})
+	}
+	metrics = ComputeWeeklyMetrics(events, pReject)
 	if !metrics.RankingAUCAvailable || metrics.RankingAUC != 1 {
 		t.Fatalf("ranking AUC = %v available = %v, want 1 and true", metrics.RankingAUC, metrics.RankingAUCAvailable)
 	}
@@ -483,11 +490,11 @@ func TestFeedbackStrengthAndRevocation(t *testing.T) {
 
 func TestWeakReadNeverBecomesAnExplicitExample(t *testing.T) {
 	now := time.Now()
-	labels := BuildLabels([]FeedbackEvent{{EntryID: 1, Type: EventSeenMarkedRead, CreatedAt: now.Add(-120 * 24 * time.Hour)}}, 0.3)
-	stats := BuildRankingStats(labels, map[int64]EntryFacts{1: {EntryID: 1, FeedID: 1, Vector: []float32{1}}}, now, 60)
+	labels := BuildLabels([]FeedbackEvent{{EntryID: 1, Type: EventSeenMarkedRead, SingleRead: true, CreatedAt: now.Add(-120 * 24 * time.Hour)}, {EntryID: 3, Type: EventThumbUp, CreatedAt: now}}, 0.3)
+	stats := BuildRankingStats(labels, map[int64]EntryFacts{1: {EntryID: 1, FeedID: 1, Vector: []float32{1}}, 3: {EntryID: 3, FeedID: 3}}, now, 60)
 	input, examples := stats.FeatureInputFor(EntryFacts{EntryID: 2, FeedID: 1, Vector: []float32{1}})
 	samples := stats.TrainingSamples()
-	if len(samples) != 1 || samples[0].Weight != 0.075 || input.Neighbors.WeightedTotal != 0.075 || input.Feed.Total != 0.075 || len(examples) != 0 {
+	if len(samples) != 2 || samples[0].Weight != 1 || samples[1].Weight != 0.075 || input.Neighbors.WeightedTotal != 0.075 || input.Feed.Total != 0.075 || len(examples) != 0 {
 		t.Errorf("sample=%+v, feed=%+v, neighbors=%+v examples=%+v", samples, input.Feed, input.Neighbors, examples)
 	}
 }
@@ -552,7 +559,7 @@ func TestReasonIsolationAndPreAnalysisFeatures(t *testing.T) {
 		if sample.X[featureIndex["length_short"]] != 0 || sample.preAnalysis[featureIndex["length_short"]] != 1 {
 			t.Fatal("reason leaked into pre-analysis")
 		}
-		for _, name := range []string{"promotional", "llm_reject", "duplicate_member", "cluster_size", "type_promotion", "topic_reject", "topic_evidence"} {
+		for _, name := range []string{"promotional", "llm_reject", "duplicate_member", "cluster_size", "type_promotion", "topic_reject"} {
 			if sample.preAnalysis[featureIndex[name]] != 0 {
 				t.Fatalf("future feature: %s", name)
 			}
@@ -589,7 +596,7 @@ func TestComparisonUsesPairedExplicitOutcomesOnly(t *testing.T) {
 	pairs[5].WatchMatch = true
 	pairs[6].WatchesEnabled = true
 	got := ComparePredictions(pairs, events, 0.6)
-	if !got.AUCAvailable || got.FullAUC != 1 || got.PreAnalysisAUC != 0 || got.Scored != 13 || got.ExplicitRejected != 5 || got.ExplicitWanted != 5 || got.Implicit != 2 || got.Unknown != 1 || got.HighRisk != 8 || got.Eligible != 6 || got.EligibleWanted != 3 || got.EligibleUnconfirmed != 3 || got.WatchMatches != 1 {
+	if !got.AUCAvailable || got.FullAUC != 1 || got.PreAnalysisAUC != 0 || got.Scored != 13 || got.ExplicitRejected != 5 || got.ExplicitWanted != 5 || got.Implicit != 1 || got.Unknown != 2 || got.FullHighRisk != 5 || got.FullRejected != 5 || got.FullWanted != 0 || got.FullUnconfirmed != 0 || got.HighRisk != 8 || got.Eligible != 6 || got.EligibleWanted != 3 || got.EligibleUnconfirmed != 3 || got.WatchMatches != 1 {
 		t.Fatalf("invalid paired comparison: %+v", got)
 	}
 }

@@ -81,7 +81,7 @@ func refitAIRanking(store *storage.Storage, userID int64, now time.Time, kind st
 	var lastNightly string
 	if latest != nil {
 		lastNightly, _ = latest.Metrics["last_nightly"].(string)
-		if kind == "nightly" && lastNightly == now.Format(time.DateOnly) {
+		if kind == "nightly" && lastNightly == now.Format(time.DateOnly) && latest.StoredFeatureSchema == airanking.FeatureSchemaVersion {
 			return latest.Model, nil
 		}
 	}
@@ -197,9 +197,13 @@ func RecordAIFeedback(store *storage.Storage, userID int64, requests []model.AIF
 		if request.EntryID <= 0 {
 			return nil, errors.New("invalid entry_id")
 		}
+		context := sanitizeAIFeedbackContext(request.Context)
+		if request.EventType == airanking.EventSeenMarkedRead && len(requests) > 1 {
+			context["source"] = model.AISeenSourcePage
+		}
 		events = append(events, model.AIFeedbackEvent{
 			EntryID: request.EntryID, Type: request.EventType, Reason: request.Reason,
-			Context: sanitizeAIFeedbackContext(request.Context), RequestID: request.RequestID,
+			Context: context, RequestID: request.RequestID,
 		})
 	}
 
@@ -250,13 +254,13 @@ type feedbackQueueKey struct {
 
 var pendingFeedback sync.Map
 
-// Coalesce rapid clicks and bulk reads. One pending slot keeps a
+// Coalesce rapid clicks. One pending slot keeps a
 // change that arrives during fitting without queuing an unbounded backlog.
 func scheduleAIFeedbackOnline(store *storage.Storage, userID int64, events []model.AIFeedbackEvent) {
 	for _, event := range events {
 		switch event.Type {
 		case airanking.EventSeenMarkedRead:
-			if toFeedbackEvent(event).Folded {
+			if read := toFeedbackEvent(event); !read.SingleRead || read.Folded {
 				continue
 			}
 		case airanking.EventThumbDown, airanking.EventThumbDownRevoked, airanking.EventThumbUp, airanking.EventThumbUpRevoked, airanking.EventOpened, airanking.EventStarred, airanking.EventUnstarred, airanking.EventUnfoldCorrection:
@@ -295,13 +299,19 @@ func RecordAISeenEntries(store *storage.Storage, userID int64, seen *model.AISee
 	for _, id := range seen.FoldedEntryIDs {
 		folded[id] = true
 	}
+	// A batch must never masquerade as a single read, even if a client
+	// sends the wrong source. Preserve the exposure for the weekly report.
+	source := seen.Source
+	if len(ids) != 1 {
+		source = model.AISeenSourcePage
+	}
 	events := make([]model.AIFeedbackEvent, 0, len(ids))
 	for _, id := range ids {
 		events = append(events, model.AIFeedbackEvent{
 			EntryID:   id,
 			Type:      airanking.EventSeenMarkedRead,
 			RequestID: fmt.Sprintf("%s:%d", seen.RequestID, id),
-			Context:   map[string]any{"source": seen.Source, "page": seen.PageName, "folded": folded[id] || seen.PageName == "ai-folded", "exploration": exploration[id]},
+			Context:   map[string]any{"source": source, "page": seen.PageName, "folded": folded[id] || seen.PageName == "ai-folded", "exploration": exploration[id]},
 		})
 	}
 	inserted, err := store.InsertAIFeedbackEvents(userID, events)
