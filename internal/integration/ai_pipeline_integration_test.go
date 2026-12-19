@@ -129,6 +129,65 @@ func TestAIPipelineEndToEnd(t *testing.T) {
 	}
 }
 
+func TestFeedRefreshPreservesAIResults(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	id := f.ID("Normal one")
+	loadEntry := func() *model.Entry {
+		t.Helper()
+		entry, err := f.Store.NewEntryQueryBuilder(f.User.ID).WithEntryIDs(id).GetEntry()
+		if err != nil || entry == nil {
+			t.Fatalf("load analyzed entry: %v", err)
+		}
+		return entry
+	}
+	before := loadEntry()
+	if before.AISummary != "Summary of Normal one" || before.AIScore == 0 || before.AISummarizedAt == nil {
+		t.Fatalf("missing initial AI result: %q, %d, %v", before.AISummary, before.AIScore, before.AISummarizedAt)
+	}
+
+	// The feed parser has no access to the result saved by the AI worker.
+	parsed := model.NewEntry()
+	parsed.Hash, parsed.URL = before.Hash, before.URL
+	parsed.Title, parsed.Content, parsed.Language = "Updated release notes", "Corrected benchmarks", "en"
+	refresh := func() {
+		t.Helper()
+		added, err := f.Store.RefreshFeedEntries(f.User.ID, f.FeedID, model.Entries{parsed}, true)
+		if err != nil || len(added) != 0 || parsed.ID != id {
+			t.Errorf("refresh entry: added=%d, id=%d, err=%v", len(added), parsed.ID, err)
+		}
+	}
+	checkResult := func(score int) {
+		t.Helper()
+		got := loadEntry()
+		if got.Title != parsed.Title || got.Content != parsed.Content || got.Language != parsed.Language {
+			t.Errorf("feed changes were lost: %q, %q, %q", got.Title, got.Content, got.Language)
+		}
+		if got.AISummary != before.AISummary || got.AIScore != score || got.AISummarizedAt == nil || !got.AISummarizedAt.Equal(*before.AISummarizedAt) {
+			t.Errorf("AI result after refresh: got %q, %d, %v, want %q, %d, %v",
+				got.AISummary, got.AIScore, got.AISummarizedAt, before.AISummary, score, before.AISummarizedAt)
+		}
+	}
+	refresh()
+	checkResult(before.AIScore)
+
+	// A stale feed snapshot must not win a race with a new ranking decision.
+	parsed.AISummary, parsed.AIScore = "Stale summary", 1
+	decision := airanking.Decision{RankScore: 1}
+	rescored := make(chan error, 1)
+	go func() {
+		rescored <- f.Store.UpdateEntryAIDecisions(f.User.ID, 1, map[int64]airanking.Decision{id: decision})
+	}()
+	refresh()
+	if err := <-rescored; err != nil {
+		t.Fatal(err)
+	}
+	checkResult(decision.DisplayScore())
+	result := f.Analyses(t)[id]
+	if result == nil || result.RankScore != decision.RankScore || result.Analysis.Summary != before.AISummary || !result.AnalyzedAt.Equal(*before.AISummarizedAt) {
+		t.Fatalf("structured analysis inconsistent with the refreshed entry: %+v", result)
+	}
+}
+
 func TestAIFeedbackTrainsTheModel(t *testing.T) {
 	f := servertest.NewAIFixture(t)
 

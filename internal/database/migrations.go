@@ -1973,4 +1973,22 @@ var migrations = [...]func(tx *sql.Tx) error{
 		`)
 		return err
 	},
+	func(tx *sql.Tx) (err error) {
+		// Feed refreshes used to clear both display fields. A later rescore
+		// may already have restored the score, so repair each field separately.
+		// For nonnegative ranks, floor(x + 0.5) matches Decision.DisplayScore
+		// even at ties where PostgreSQL rounds floating-point values to even.
+		_, err = tx.Exec(`
+			UPDATE entries e SET
+				ai_summary = CASE WHEN e.ai_summary = '' THEN a.analysis->>'summary' ELSE e.ai_summary END,
+				ai_score = CASE WHEN e.ai_score = 0 THEN 1 + floor(9 * a.rank_score::double precision + 0.5)::int ELSE e.ai_score END
+			FROM entry_ai_analysis a
+			WHERE a.entry_id = e.id AND a.user_id = e.user_id
+				AND (e.ai_summary = '' OR e.ai_score = 0)
+				AND a.rank_score BETWEEN 0 AND 1
+				AND jsonb_typeof(a.analysis->'summary') = 'string'
+				AND btrim(a.analysis->>'summary') <> '';
+		`)
+		return err
+	},
 }

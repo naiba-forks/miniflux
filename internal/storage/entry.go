@@ -359,6 +359,8 @@ func (s *Storage) createEntry(tx *sql.Tx, entry *model.Entry) error {
 // it default to time.Now() which could change the order of items on the history page.
 func (s *Storage) updateEntry(tx *sql.Tx, entry *model.Entry) error {
 	truncatedTitle, truncatedContent := truncateTitleAndContentForTSVectorField(entry.Title, entry.Content)
+	// Feed snapshots can have empty or stale AI fields. Leave the summary
+	// and score to the AI worker, which may finish during this refresh.
 	query := `
 		UPDATE
 			entries
@@ -371,9 +373,7 @@ func (s *Storage) updateEntry(tx *sql.Tx, entry *model.Entry) error {
 			reading_time=$6,
 			document_vectors = setweight(to_tsvector($7), 'A') || setweight(to_tsvector($8), 'B'),
 			tags=$12,
-			ai_summary=$13,
-			ai_score=$14,
-			language=$15
+			language=$13
 		WHERE
 			user_id=$9 AND feed_id=$10 AND hash=$11
 		RETURNING
@@ -393,8 +393,6 @@ func (s *Storage) updateEntry(tx *sql.Tx, entry *model.Entry) error {
 		entry.FeedID,
 		entry.Hash,
 		pq.Array(entry.Tags),
-		entry.AISummary,
-		entry.AIScore,
 		entry.Language,
 	).Scan(&entry.ID)
 	if err != nil {
