@@ -1246,16 +1246,21 @@ function initializeKeyboardShortcuts() {
 
     // Item actions
     keyboardHandler.on("o", openSelectedItemAction);
-    keyboardHandler.on("Enter", () => openSelectedItemAction());
+    keyboardHandler.on("Enter", (event) => {
+        if (!event.target.closest("a, button, summary, select")) openSelectedItemAction();
+    });
     keyboardHandler.on("v", () => openOriginalLinkAction(false));
     keyboardHandler.on("V", () => openOriginalLinkAction(true));
     keyboardHandler.on("c", () => openCommentLinkAction(false));
     keyboardHandler.on("C", () => openCommentLinkAction(true));
 
     // Entry management
-    keyboardHandler.on("m", () => handleEntryStatus("next"));
-    keyboardHandler.on("M", () => handleEntryStatus("previous"));
-    keyboardHandler.on("A", markPageAsReadAction);
+    // A reading brief has its own snapshot and confirmation for read changes.
+    if (!document.querySelector("[data-briefing-url]")) {
+        keyboardHandler.on("m", () => handleEntryStatus("next"));
+        keyboardHandler.on("M", () => handleEntryStatus("previous"));
+        keyboardHandler.on("A", markPageAsReadAction);
+    }
     keyboardHandler.on("s", () => handleSaveEntryAction());
     keyboardHandler.on("d", handleFetchOriginalContentAction);
     keyboardHandler.on("f", () => handleStarAction());

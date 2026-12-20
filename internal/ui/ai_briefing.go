@@ -30,9 +30,14 @@ func (h *handler) showBriefing(w http.ResponseWriter, r *http.Request) {
 		response.HTMLServerError(w, r, err)
 		return
 	}
-	minutes := request.QueryIntParam(r, "minutes", 0)
+	defaultMinutes, err := h.store.BriefingMinutes(userID)
+	if err != nil {
+		response.HTMLServerError(w, r, err)
+		return
+	}
+	minutes := request.QueryIntParam(r, "minutes", defaultMinutes)
 	if minutes != 3 && minutes != 10 {
-		minutes = 0
+		minutes = defaultMinutes
 	}
 	briefing, id, err := integration.PrepareBriefing(h.store, userID, minutes, false)
 	if err != nil {
@@ -51,6 +56,7 @@ func (h *handler) showBriefing(w http.ResponseWriter, r *http.Request) {
 	}
 	v := view.New(h.tpl, r)
 	v.Set("user", user).Set("menu", "ai-digest").Set("briefing", briefing).Set("roundID", id).Set("report", report)
+	v.Set("defaultMinutes", defaultMinutes)
 	v.Set("highlightIDs", briefing.HighlightIDs(ai.MaxBriefingSources))
 	v.Set("health", integration.EvaluateAIHealth(h.store, userID, time.Now()))
 	v.Set("countUnread", nav.CountUnread).Set("countErrorFeeds", nav.CountErrorFeeds)

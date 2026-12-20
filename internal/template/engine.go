@@ -35,7 +35,7 @@ func NewEngine(basePath string) *Engine {
 func (e *Engine) ParseTemplates() {
 	funcMap := e.funcMap.Map()
 	templates := map[string][]string{ // this isn't a global variable so that it can be garbage-collected.
-		"ai_briefing.html":         {"ai_partials.html", "layout.html"},
+		"ai_briefing.html":         {"ai_partials.html", "item_meta.html", "layout.html"},
 		"ai_digest.html":           {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
 		"ai_watch_entries.html":    {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},
 		"ai_folded_review.html":    {"ai_partials.html", "item_meta.html", "layout.html", "pagination.html"},

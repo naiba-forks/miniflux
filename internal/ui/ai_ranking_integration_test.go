@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PuerkitoBio/goquery"
+
 	"miniflux.app/v2/internal/airanking"
 	"miniflux.app/v2/internal/http/server/servertest"
 	"miniflux.app/v2/internal/model"
@@ -264,23 +266,36 @@ func TestAIFeedbackEndpointValidatesEvents(t *testing.T) {
 		t.Fatalf("feedback on another user's entry must be ignored: %d %s", status, body)
 	}
 
-	digest := client.get("/ai-digest")
-	if !strings.Contains(digest, fmt.Sprintf(`data-ai-thumb-down="%d"`+"\n"+`                data-ai-event="thumb_down"`+"\n"+`                aria-pressed="true"`, fixture.ID("Normal two"))) {
-		t.Error("the recorded thumb-down must be shown as active")
-	}
-	if !strings.Contains(digest, fmt.Sprintf(`data-ai-thumb-up="%d"`+"\n"+`                aria-pressed="true"`, fixture.ID("Normal one"))) {
-		t.Error("the recorded thumb-up must be shown as active")
-	}
-	if strings.Contains(digest, fmt.Sprintf(`data-ai-thumb-up="%d"`+"\n"+`                aria-pressed="true"`, fixture.ID("Normal two"))) {
-		t.Error("an entry with a thumb-down must not show an active thumb-up")
-	}
-	for _, reason := range []string{"not_interested", "low_quality", "promotional", "duplicate"} {
-		if !strings.Contains(digest, `data-ai-reason="`+reason+`"`) {
-			t.Errorf("the reason picker is missing %q", reason)
+	for _, path := range []string{"/ai-digest", "/ai-briefing"} {
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(client.get(path)))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if strings.Contains(digest, `data-ai-reason="clickbait"`) {
-		t.Error("the reason picker must not offer merged reasons")
+		for _, vote := range []struct {
+			title, direction, pressed, label string
+		}{
+			{"Normal one", "up", "true", "Undo"},
+			{"Normal one", "down", "false", "Not for me"},
+			{"Normal two", "up", "false", "Want more"},
+			{"Normal two", "down", "true", "Undo"},
+		} {
+			button := doc.Find(fmt.Sprintf(`button[data-ai-thumb-%s="%d"]`, vote.direction, fixture.ID(vote.title)))
+			if button.Length() != 1 || button.AttrOr("aria-pressed", "") != vote.pressed || button.Find(".icon-label").Text() != vote.label {
+				t.Errorf("%s %q thumb-%s: expected one button with aria-pressed=%s and label %q, got %d with %q and %q",
+					path, vote.title, vote.direction, vote.pressed, vote.label, button.Length(), button.AttrOr("aria-pressed", ""), button.Find(".icon-label").Text())
+			}
+			if vote.direction == "down" && button.AttrOr("data-ai-event", "") != "thumb_down" {
+				t.Errorf("%s %q thumb-down has incorrect event", path, vote.title)
+			}
+		}
+		for _, reason := range []string{"not_interested", "low_quality", "promotional", "duplicate"} {
+			if doc.Find(`button[data-ai-reason="`+reason+`"]`).Length() == 0 {
+				t.Errorf("%s reason picker is missing %q", path, reason)
+			}
+		}
+		if doc.Find(`[data-ai-reason="clickbait"]`).Length() > 0 {
+			t.Errorf("%s reason picker must not offer merged reasons", path)
+		}
 	}
 }
 

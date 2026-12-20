@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PuerkitoBio/goquery"
+
 	"miniflux.app/v2/internal/airanking"
 	"miniflux.app/v2/internal/database"
 	"miniflux.app/v2/internal/http/server/servertest"
@@ -35,6 +37,113 @@ func briefingRound(t *testing.T, html string) int64 {
 		t.Fatalf("invalid briefing round %v", match)
 	}
 	return id
+}
+
+func TestBriefingInlineSummaries(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	db, err := database.NewConnectionPool(os.Getenv("TEST_DATABASE_URL"), 1, 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE users SET language='zh_CN', open_external_links_in_new_tab=false WHERE id=$1", f.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	summary := strings.Repeat("这份报告记录了完整的观测结果。", 12) + "最后一项数据仍待确认。"
+	for i, title := range []string{"Normal one", "Normal two", "Frankfurt server sale"} {
+		_, err := db.Exec(`UPDATE entry_ai_analysis SET rank_score=$1,
+			analysis=analysis || jsonb_build_object('content_type','tutorial','topics',jsonb_build_array('research'),
+			'summary',$2::text,'key_points',jsonb_build_array('补充说明'))
+			WHERE entry_id=$3`, []float64{1, .15, .05}[i], summary+title, f.ID(title))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = db.Exec(`WITH earlier AS (
+		INSERT INTO entries(user_id,feed_id,title,url,hash,published_at,changed_at,author,content)
+		SELECT $1,$2,'News '||n,'https://example.org/news/'||n,'news-'||n,now()-interval '30 hours',now(),'','新闻正文'
+		FROM generate_series(1,67) AS n RETURNING id,user_id
+	) INSERT INTO entry_ai_analysis(entry_id,user_id,analysis,analysis_schema_version)
+	SELECT id,user_id,'{"summary":"早前报道","content_type":"news"}',1 FROM earlier`, f.User.ID, f.FeedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, f)
+	if !strings.Contains(c.get("/ai-digest"), "item-meta-icons-ai-feedback") {
+		t.Fatal("missing feedback buttons on the regular digest")
+	}
+	page := c.get("/ai-briefing?minutes=10")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Find(".briefing-modes a[aria-current=page]").Text() != "10 分钟" || doc.Find("[data-briefing-action=minutes]").Length() != 0 ||
+		doc.Find(".briefing-links .page-link").Length() != 3 || doc.Find(".briefing-finish .button-primary").Length() != 1 ||
+		doc.Find(".briefing .items [data-save-briefing][data-read-eligible]").Length() != 72 {
+		t.Fatal("unexpected reading controls, default duration or batch size")
+	}
+	confirmation := doc.Find(".briefing-confirm[hidden][aria-labelledby=briefing-confirm-question]")
+	if doc.Find("[data-mark-briefing]:checked").Length() != 0 || doc.Find("[data-mark-briefing]").Length() != 1 ||
+		!strings.Contains(confirmation.Find("#briefing-confirm-question").Text(), "收起") ||
+		confirmation.Find("[data-briefing-action=read] [data-read-count]").Length() != 1 ||
+		confirmation.Find("[data-briefing-action=cancel]").Text() != "取消" {
+		t.Fatal("marking as read must be opt-in with a separate confirmation and cancel option")
+	}
+	for _, title := range []string{"Normal one", "Normal two", "Frankfurt server sale"} {
+		row := doc.Find(fmt.Sprintf(`[data-briefing-id="%d"]`, f.ID(title)))
+		titleID := fmt.Sprintf("entry-title-%d", f.ID(title))
+		actions := row.ChildrenFiltered(".item-meta")
+		if row.AttrOr("aria-labelledby", "") != titleID || row.AttrOr("tabindex", "") != "-1" ||
+			row.Find(".item-header .item-title#"+titleID+" a").Text() != title ||
+			actions.Find(".item-meta-info [data-feed-link]").AttrOr("href", "") != fmt.Sprintf("/feed/%d/entries", f.FeedID) ||
+			actions.Find("time[datetime]").Text() == "" || actions.Find("[data-ai-original]").AttrOr("target", "") != "" ||
+			actions.Find(`.item-meta-icons [aria-describedby="`+titleID+`"]`).Length() != 4 ||
+			actions.Find(".item-meta-icons-ai-feedback button[data-label-active]").Length() != 2 {
+			t.Fatalf("incorrect list controls or missing title association for %q", title)
+		}
+		if row.Length() != 1 || strings.TrimSpace(row.ChildrenFiltered(".briefing-summary").Text()) != summary+title ||
+			row.ChildrenFiltered(".briefing-actions").Find("[data-ai-original]").Length() != 1 ||
+			row.ChildrenFiltered("details").Find(".item-ai-key-points").Text() != "补充说明" {
+			t.Fatalf("missing, duplicated or hidden summary or actions for %q", title)
+		}
+		wantDepth := 0
+		if title == "Frankfurt server sale" {
+			wantDepth = 1
+		}
+		if depth := row.ParentsFiltered("details").Length(); depth != wantDepth {
+			t.Fatalf("%s requires %d expansions, want %d", title, depth, wantDepth)
+		}
+	}
+	topic := doc.Find(".briefing-topic").Has(".category:contains('research')")
+	if topic.Length() != 1 || topic.ChildrenFiltered(".briefing-article").Find(".briefing-title").Text() != "Normal two" ||
+		topic.ChildrenFiltered("details").ChildrenFiltered("summary").Text() != "同主题另有 1 篇" ||
+		topic.ChildrenFiltered("details").Find(".briefing-title").Text() != "Frankfurt server sale" ||
+		topic.Find(".briefing-highlight [data-readable]").Length() != 1 {
+		t.Fatal("topic must show its lead once and list only additional articles below it")
+	}
+	if !strings.Contains(page, "较早发布的文章 (67)") || strings.Contains(page, "历史促销") || !strings.Contains(page, "不含 AI 折叠的文章") ||
+		!strings.Contains(page, "折叠文章复查") || strings.Contains(page, "Junk buy now") {
+		t.Fatal("incorrect label or folded content in the brief")
+	}
+	earlier := doc.Find("details.briefing-group").FilterFunction(func(_ int, group *goquery.Selection) bool {
+		return group.ChildrenFiltered("summary").Text() == "Test feed (67)"
+	})
+	if earlier.Length() != 1 || earlier.ChildrenFiltered(".briefing-article").Length() != 67 ||
+		earlier.Find("details").Length() != 0 || earlier.Find(".briefing-summary").Length() != 67 ||
+		earlier.Find(".briefing-summary").Last().Find("span").Text() != "早前报道" {
+		t.Fatal("older articles must be accessible with one expansion per feed")
+	}
+	if _, err := db.Exec("UPDATE users SET open_external_links_in_new_tab=true WHERE id=$1", f.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	short, err := goquery.NewDocumentFromReader(strings.NewReader(c.get("/ai-briefing?minutes=3")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if short.Find(".briefing-modes a[aria-current=page]").Text() != "3 分钟" || short.Find("[data-briefing-action=minutes]").Length() != 1 ||
+		short.Find(`[data-ai-original][target="_blank"][rel~="noopener"]`).Length() != 74 {
+		t.Fatal("non-default duration and original link preference should apply to all groups")
+	}
 }
 
 func TestBriefingSnapshotAndUndo(t *testing.T) {

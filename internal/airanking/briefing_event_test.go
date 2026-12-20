@@ -58,7 +58,7 @@ func TestVisibleEventSourcesAndHistory(t *testing.T) {
 		return BuildBriefing([]BriefingArticle{b, a}, nil, now, 3)
 	}
 	b := build(first, next)
-	if len(b.Picks) != 1 || b.Picks[0].ID != 10 || b.Picks[0].Preview != "Update" || len(b.Picks[0].Citations) != 2 || !slices.Equal(b.HighlightIDs(12), []int64{11, 10}) || len(b.HighlightIDs(0)) != 0 || len(b.HighlightIDs(1)) != 1 {
+	if len(b.Picks) != 1 || b.Picks[0].ID != 10 || b.Picks[0].EventText != "Update" || b.Picks[0].Analysis.Summary != "First" || len(b.Picks[0].Citations) != 2 || !slices.Equal(b.HighlightIDs(12), []int64{11, 10}) || len(b.HighlightIDs(0)) != 0 || len(b.HighlightIDs(1)) != 1 {
 		t.Fatalf("missing event on best-ranked source %+v", b)
 	}
 	for _, change := range []func(*BriefingArticle){
@@ -75,7 +75,7 @@ func TestVisibleEventSourcesAndHistory(t *testing.T) {
 		altered := next
 		change(&altered)
 		got := build(first, altered)
-		if len(got.Picks) == 0 || got.Picks[0].Preview != "First" || len(got.Picks[0].Citations) != 0 {
+		if len(got.Picks) == 0 || got.Picks[0].EventText != "" || got.Picks[0].Analysis.Summary != "First" || len(got.Picks[0].Citations) != 0 {
 			t.Errorf("stale event retained %+v", altered)
 		}
 	}

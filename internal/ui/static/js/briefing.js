@@ -14,17 +14,43 @@ function initializeBriefing() {
     const status = root.querySelector(".briefing-status");
     const finish = root.querySelector("[data-briefing-action=complete]");
     const mark = root.querySelector("[data-mark-briefing]");
+    const confirmation = root.querySelector(".briefing-confirm");
+    const read = root.querySelector("[data-briefing-action=read]");
+    const cancel = root.querySelector("[data-briefing-action=cancel]");
     let pendingSaves = 0;
     let completing = false;
 
+    function showConfirmation(show) {
+        finish.parentElement.hidden = show;
+        confirmation.hidden = !show;
+        (show ? cancel : finish).focus();
+    }
+
+    confirmation?.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !completing) showConfirmation(false);
+    });
+
     function updateCount() {
-        const count = root.querySelector("[data-read-count]");
-        if (count) {
-            count.textContent = root.querySelectorAll('[data-read-eligible] > .briefing-row > [data-save-briefing][aria-pressed="false"]').length;
+        if (!finish) return;
+        const count = root.querySelectorAll('[data-read-eligible][aria-pressed="false"]').length;
+        root.querySelectorAll("[data-read-count]").forEach(label => label.textContent = count);
+        finish.disabled = completing || pendingSaves > 0;
+        read.disabled = finish.disabled || count === 0;
+        cancel.disabled = completing;
+        mark.disabled = completing || count === 0;
+        if (!count) {
+            mark.checked = false;
+            if (!confirmation.hidden) showConfirmation(false);
         }
-        if (finish) finish.disabled = completing || pendingSaves > 0;
     }
     updateCount();
+
+    // Keep keyboard actions from targeting a story hidden by a closed group.
+    root.addEventListener("toggle", event => {
+        if (event.target.matches("details:not([open])")) {
+            event.target.querySelector(".current-item")?.classList.remove("current-item");
+        }
+    }, true);
 
     async function post(data) {
         const response = await sendPOSTRequest(root.dataset.briefingUrl, data);
@@ -110,6 +136,10 @@ function initializeBriefing() {
         const button = event.target.closest("button[data-briefing-action],button[data-save-briefing],button[data-summarize]");
         if (!button || button.disabled || completing) return;
         status.textContent = "";
+        const action = button.dataset.briefingAction;
+        if (action === "cancel") return showConfirmation(false);
+        if (action === "complete" && mark.checked) return showConfirmation(true);
+        if (action === "read" && (confirmation.hidden || !mark.checked)) return;
         button.disabled = true;
         const saving = button.hasAttribute("data-save-briefing");
         try {
@@ -121,21 +151,16 @@ function initializeBriefing() {
                 const keep = button.getAttribute("aria-pressed") !== "true";
                 await post({ action: keep ? "save" : "remove", entry_id: Number(button.dataset.saveBriefing) });
                 button.setAttribute("aria-pressed", String(keep));
-                button.textContent = keep ? root.dataset.saved : root.dataset.save;
+                button.querySelector(".icon-label").textContent = keep ? root.dataset.saved : root.dataset.save;
             } else {
-                let action = button.dataset.briefingAction;
                 if (action === "minutes") {
                     await post({ action, minutes: Number(root.dataset.minutes) });
-                    button.textContent = "✓ " + button.textContent;
                     button.hidden = true;
-                    status.textContent = button.textContent;
+                    status.textContent = button.dataset.success;
                     return;
                 }
-                if (action === "complete" && mark.checked) {
-                    if (!window.confirm(mark.dataset.confirmRead)) return;
-                    action = "read";
-                }
                 completing = true;
+                updateCount();
                 await post({ action, round_id: Number(button.dataset.undo || root.dataset.round) });
                 // Loading a fresh snapshot also resets the optional read checkbox.
                 location.replace(root.dataset.briefingUrl + "?minutes=" + root.dataset.minutes);

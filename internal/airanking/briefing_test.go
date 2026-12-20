@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
 func TestBriefingPreferenceStrengthAndRecency(t *testing.T) {
@@ -76,8 +75,8 @@ func TestBriefingPartitionAndBudget(t *testing.T) {
 	}
 	for _, list := range lists {
 		for _, a := range list {
-			if seen[a.ID] || !utf8.ValidString(a.Preview) || utf8.RuneCountInString(a.Preview) > 90 {
-				t.Fatalf("duplicate or invalid preview %d", a.ID)
+			if seen[a.ID] || a.Analysis.Summary != input[a.ID-1].Analysis.Summary {
+				t.Fatalf("duplicate article or changed summary %d", a.ID)
 			}
 			seen[a.ID] = true
 			for _, related := range a.Related {
@@ -114,36 +113,92 @@ func TestBriefingDoesNotForcePicks(t *testing.T) {
 	}
 }
 
-func TestBriefingSourceBatches(t *testing.T) {
+func TestBriefingOlderArticlesByFeed(t *testing.T) {
 	var stack BriefingStack
-	if batches := stack.Batches(); len(batches) != 0 {
-		t.Fatal("unexpected empty batch")
+	if len(stack.ByFeed()) != 0 {
+		t.Fatal("empty list must not create source groups")
 	}
-	for i := 1; i <= 41; i++ {
-		feed := int64(1)
-		if i%2 == 0 {
-			feed = 2
+	// Feed names may collide. Keep all 67 articles in the first feed together.
+	for i := range 70 {
+		feed := int64(42)
+		if i%25 == 0 {
+			feed = 7
 		}
-		stack = append(stack, &BriefingArticle{ID: int64(i), FeedID: feed, Feed: []string{"", "Alpha", "Beta"}[feed]})
+		stack = append(stack, &BriefingArticle{ID: int64(i + 1), FeedID: feed, Feed: "News"})
 	}
-	got := stack.Batches()
-	if len(got) != 3 || got[0].Start != 1 || got[0].End != 20 || got[1].Start != 21 || got[1].End != 21 || got[2].Start != 1 || got[2].End != 20 {
-		t.Fatalf("unexpected ranges %+v", got)
+	groups := stack.ByFeed()
+	if len(groups) != 2 || len(groups[0]) != 3 || len(groups[1]) != 67 {
+		t.Fatalf("incorrect source groups %v", groups)
 	}
-	next := map[string]int64{"Alpha": 1, "Beta": 2}
-	for _, batch := range got {
-		if len(batch.Items) != batch.End-batch.Start+1 {
-			t.Fatalf("incomplete batch %+v", batch)
-		}
-		for _, a := range batch.Items {
-			if a.Feed != batch.Feed || a.ID != next[a.Feed] {
-				t.Fatalf("wrong article order %+v, next %v", a, next)
+	for i, feed := range []int64{7, 42} {
+		var want BriefingStack
+		for _, item := range stack {
+			if item.FeedID == feed {
+				want = append(want, item)
 			}
-			next[a.Feed] += 2
+		}
+		if !slices.Equal(groups[i], want) {
+			t.Fatalf("incorrect order or missing item for %d", feed)
 		}
 	}
-	if next["Alpha"] != 43 || next["Beta"] != 42 {
-		t.Fatal("missing sources")
+}
+
+func TestBriefingOlderTimeBoundaries(t *testing.T) {
+	now := time.Now()
+	for _, kind := range []string{ContentTypeNews, ContentTypePromotion, ContentTypeTutorial} {
+		for _, tc := range []struct {
+			age, delay time.Duration
+			stale      bool
+		}{
+			{72 * time.Hour, 24 * time.Hour, false},
+			{72*time.Hour + time.Nanosecond, time.Hour, true},
+			{30 * time.Hour, 24*time.Hour + time.Nanosecond, true},
+			{96 * time.Hour, 48 * time.Hour, true},
+		} {
+			published := now.Add(-tc.age)
+			article := BriefingArticle{ID: 11, Published: published, Collected: published.Add(tc.delay), Analysis: Analysis{ContentType: kind, Summary: "A report"}}
+			b := BuildBriefing([]BriefingArticle{article}, nil, now, 10)
+			wantOlder := tc.stale && kind != ContentTypeTutorial
+			if (len(b.Older) == 1) != wantOlder || !slices.Equal(b.EntryIDs, []int64{11}) || len(b.Older)+len(b.Other) != 1 {
+				t.Errorf("unexpected placement for %q age %v delay %v: %+v", kind, tc.age, tc.delay, b)
+			}
+		}
+	}
+}
+
+func TestBriefingFullSummaryBudget(t *testing.T) {
+	now := time.Now()
+	// In a three-minute brief, a 300-character summary, one title character and
+	// row overhead leave 455 characters for the topic heading and first article.
+	first := BriefingArticle{ID: 1, FeedID: 1, Rank: 1, Title: "甲", Published: now, Collected: now, Analysis: Analysis{Summary: strings.Repeat("文", 300)}}
+	topic := BriefingArticle{ID: 2, FeedID: 2, Title: "乙", Published: now, Collected: now, Analysis: Analysis{Summary: strings.Repeat("文", 428), Topics: []string{"云端"}}}
+	b := BuildBriefing([]BriefingArticle{first, topic}, nil, now, 3)
+	if !slices.Equal(b.Selected, []int64{1}) || len(b.Groups) != 1 || len(b.Other) != 0 || !slices.Equal(b.HighlightIDs(12), []int64{1, 2}) {
+		t.Fatalf("exact budget must fit: %+v", b)
+	}
+	topic.Analysis.Summary += "长"
+	short := BuildBriefing([]BriefingArticle{first, topic}, nil, now, 3)
+	if len(short.Groups) != 0 || len(short.Other) != 1 || short.Other[0].Analysis.Summary != topic.Analysis.Summary || !slices.Equal(short.HighlightIDs(12), []int64{1}) {
+		t.Fatalf("oversized article missing or truncated: %+v", short)
+	}
+	full := BuildBriefing([]BriefingArticle{first, topic}, nil, now, 10)
+	if len(full.Groups) != 1 || full.Groups[0].Items[0].Analysis.Summary != topic.Analysis.Summary {
+		t.Fatalf("missing full topic summary %+v", full)
+	}
+	first.Explore = true
+	if explore := BuildBriefing([]BriefingArticle{first, topic}, nil, now, 3); len(explore.Explore) != 1 || len(explore.Groups) != 0 || len(explore.Other) != 1 {
+		t.Fatalf("exploration ignored summary length %+v", explore)
+	}
+}
+
+func TestBriefingEventReadingCost(t *testing.T) {
+	a := BriefingArticle{Title: "更新", Analysis: Analysis{Summary: "最新摘要"}, EventText: "事件进展", PreviousID: 9, Previous: strings.Repeat("旧", 150)}
+	if got := a.readingCost(); got != 24+2+4+4+12+150 {
+		t.Fatalf("cost of complete update %d", got)
+	}
+	a.EventText = a.Analysis.Summary
+	if got := a.readingCost(); got != 24+2+4+12+150 {
+		t.Fatalf("duplicate summary charged twice: %d", got)
 	}
 }
 
@@ -160,6 +215,9 @@ func TestBriefingDoesNotConflateTopicsAndEvents(t *testing.T) {
 	b := BuildBriefing(input, nil, now, 3)
 	if len(b.Explore) != 0 || len(b.Groups) != 2 || len(b.Groups[0].Items) != 3 || len(b.Groups[1].Items) != 1 || b.Groups[1].Items[0].ID != 4 {
 		t.Fatalf("incorrect story groups %+v", b)
+	}
+	if b.Groups[0].Items[0].ID != 3 || b.Groups[0].Items[1].ID != 5 || !slices.Equal(b.HighlightIDs(12), []int64{3, 4}) {
+		t.Fatal("only the fitting leads should be sent for synthesis")
 	}
 	if last := b.Groups[0].Items[2]; last.ID != 2 || len(last.Related) != 1 || last.Related[0].ID != 1 {
 		t.Fatalf("wrong representative %#v", last)

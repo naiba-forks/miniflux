@@ -22,7 +22,6 @@ type BriefingArticle struct {
 	PreviousID                             int64
 	Previous                               string
 	Score                                  float64
-	Preview                                string
 	Up, Down                               bool
 	Related                                BriefingStack
 	EventText                              string
@@ -63,13 +62,11 @@ func (a *BriefingArticle) attachEvent() {
 		delete(visible, id)
 	}
 	a.EventText, a.Citations = event.Text, citations
-	a.Preview = briefingText(event.Text, 90)
 }
 
 type BriefingGroup struct {
 	Topic string
 	Items BriefingStack
-	Lead  string
 }
 
 type Briefing struct {
@@ -152,12 +149,16 @@ func (p BriefingInterests) adjustment(topics []string) float64 {
 	return total / float64(max(1, len(topics)))
 }
 
-func briefingText(s string, limit int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if utf8.RuneCountInString(s) <= limit {
-		return s
+// Account for the text visible before the reader opens extra points or sources.
+func (a *BriefingArticle) readingCost() int {
+	cost := utf8.RuneCountInString(a.Title) + utf8.RuneCountInString(a.Analysis.Summary) + 24
+	if a.EventText != a.Analysis.Summary {
+		cost += utf8.RuneCountInString(a.EventText)
 	}
-	return string([]rune(s)[:limit-1]) + "…"
+	if a.PreviousID != 0 {
+		cost += utf8.RuneCountInString(a.Previous) + 12
+	}
+	return cost
 }
 
 func (a *BriefingArticle) priority(now time.Time, interests BriefingInterests) float64 {
@@ -201,7 +202,6 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 		article := input[i]
 		a := &article
 		a.Related, a.Citations, a.EventText = nil, nil, ""
-		a.Preview = briefingText(a.Analysis.Summary, 90)
 		if a.Folded && !a.Later && !a.Watch {
 			continue
 		}
@@ -264,16 +264,13 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 	}
 	sort.SliceStable(leads, func(i, j int) bool { return leads[i].Score > leads[j].Score })
 	for _, a := range leads {
-		if a.Explore && len(b.Explore) < min(2, minutes/3) && budget >= utf8.RuneCountInString(a.Title)+20 {
+		cost := a.readingCost()
+		if a.Explore && len(b.Explore) < min(2, minutes/3) && budget >= cost {
 			b.Explore = append(b.Explore, a)
-			budget -= utf8.RuneCountInString(a.Title) + 20
+			budget -= cost
 			continue
 		}
 		topic := strings.ToLower(briefingTopic(a, counts))
-		cost := utf8.RuneCountInString(a.Title) + utf8.RuneCountInString(a.Preview) + 24
-		if a.PreviousID != 0 {
-			cost += min(80, utf8.RuneCountInString(a.Previous)) + 12
-		}
 		if a.Score >= .45 && !a.Explore && a.Analysis.ContentType != ContentTypePromotion &&
 			len(b.Picks) < limit && feeds[a.FeedID] < perFeed && (topic == "" || topics[topic] < perFeed) &&
 			budget >= cost {
@@ -298,13 +295,13 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 		b.Baseline = append(b.Baseline, a.ID)
 		clusters[a.ClusterID] = true
 	}
-	b.organizeTopics(rest, counts, min(groupLimit, max(0, budget/140)))
+	b.organizeTopics(rest, counts, groupLimit, budget)
 	return b
 }
 
 // Build groups before selecting the visible ones. A high-ranked individual
 // article should not displace a whole developing story on every visit.
-func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int, limit int) {
+func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int, limit, budget int) {
 	type groupKey struct {
 		topic string
 		news  bool
@@ -313,11 +310,12 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 	var candidates []BriefingGroup
 	for _, a := range rest {
 		topic := briefingTopic(a, counts)
-		if topic == "" && (a.EventText != "" || a.PreviousID != 0) {
-			topic = briefingText(a.Title, 60)
-		}
 		if topic == "" {
-			b.Other = append(b.Other, a)
+			if a.EventText != "" || a.PreviousID != 0 {
+				candidates = append(candidates, BriefingGroup{Items: BriefingStack{a}})
+			} else {
+				b.Other = append(b.Other, a)
+			}
 			continue
 		}
 		key := groupKey{strings.ToLower(topic), a.Analysis.ContentType == ContentTypeNews}
@@ -325,11 +323,7 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 		if !ok {
 			idx = len(candidates)
 			indices[key] = idx
-			lead := briefingText(a.Title, 80)
-			if key.news || a.EventText != "" || a.PreviousID != 0 {
-				lead = a.Preview
-			}
-			candidates = append(candidates, BriefingGroup{Topic: topic, Lead: lead})
+			candidates = append(candidates, BriefingGroup{Topic: topic})
 		}
 		candidates[idx].Items = append(candidates[idx].Items, a)
 	}
@@ -340,11 +334,28 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 	sort.SliceStable(candidates, func(i, j int) bool { return priority(candidates[i]) > priority(candidates[j]) })
 	for _, group := range candidates {
 		if len(b.Groups) < limit {
-			b.Groups = append(b.Groups, group)
-		} else {
-			b.Other = append(b.Other, group.Items...)
+			if cost, ok := group.selectLead(budget); ok {
+				b.Groups = append(b.Groups, group)
+				budget -= cost
+				continue
+			}
+		}
+		b.Other = append(b.Other, group.Items...)
+	}
+}
+
+// Show the highest-ranked article that fits. Keep the others in score order.
+func (g *BriefingGroup) selectLead(budget int) (int, bool) {
+	titleCost := utf8.RuneCountInString(g.Topic)
+	for i, article := range g.Items {
+		cost := titleCost + article.readingCost()
+		if cost <= budget {
+			copy(g.Items[1:i+1], g.Items[:i])
+			g.Items[0] = article
+			return cost, true
 		}
 	}
+	return 0, false
 }
 
 // HighlightIDs returns only the sources of visible highlights in display
@@ -369,36 +380,20 @@ func (b Briefing) HighlightIDs(limit int) []int64 {
 	return ids[:min(max(0, limit), len(ids))]
 }
 
-func (a BriefingArticle) PreviousPreview() string {
-	return briefingText(a.Previous, 80)
-}
-
-// Subdivide a long collapsed list without losing or reordering articles
-// from the same source.
 type BriefingStack []*BriefingArticle
-type BriefingBatch struct {
-	Feed       string
-	Start, End int
-	Items      BriefingStack
-}
 
-func (stack BriefingStack) Batches() []BriefingBatch {
-	const size = 20
-	var result []BriefingBatch
-	var order []int64
-	byFeed := map[int64]BriefingStack{}
+// Keep the first appearance of each feed and the ordering within each feed.
+func (stack BriefingStack) ByFeed() []BriefingStack {
+	var result []BriefingStack
+	byFeed := make(map[int64]int)
 	for _, a := range stack {
-		if len(byFeed[a.FeedID]) == 0 {
-			order = append(order, a.FeedID)
+		index, ok := byFeed[a.FeedID]
+		if !ok {
+			index = len(result)
+			byFeed[a.FeedID] = index
+			result = append(result, nil)
 		}
-		byFeed[a.FeedID] = append(byFeed[a.FeedID], a)
-	}
-	for _, feed := range order {
-		items := byFeed[feed]
-		for start := 0; start < len(items); start += size {
-			end := min(start+size, len(items))
-			result = append(result, BriefingBatch{Feed: items[0].Feed, Start: start + 1, End: end, Items: items[start:end]})
-		}
+		result[index] = append(result[index], a)
 	}
 	return result
 }
