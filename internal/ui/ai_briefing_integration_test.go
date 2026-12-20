@@ -1,0 +1,481 @@
+// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package ui_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"miniflux.app/v2/internal/airanking"
+	"miniflux.app/v2/internal/database"
+	"miniflux.app/v2/internal/http/server/servertest"
+	"miniflux.app/v2/internal/model"
+	"miniflux.app/v2/internal/storage"
+)
+
+func briefingRound(t *testing.T, html string) int64 {
+	t.Helper()
+	match := regexp.MustCompile(`data-round="([0-9]+)"`).FindStringSubmatch(html)
+	if len(match) != 2 {
+		t.Fatal("missing briefing snapshot")
+	}
+	id, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil || id < 1 {
+		t.Fatalf("invalid briefing round %v", match)
+	}
+	return id
+}
+
+func TestBriefingSnapshotAndUndo(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	c := login(t, f)
+	digest := c.get("/ai-digest")
+	if !strings.Contains(digest, "data-briefing-compare") || !strings.Contains(c.get("/unread"), "data-ai-track-opens") {
+		t.Fatal("reader or tracking not enabled")
+	}
+	page := c.get("/ai-briefing?minutes=3")
+	for _, part := range []string{`data-minutes="3"`, "Normal one", "Story A copy", "VPS Tokyo offer", "data-summarize=", `data-briefing-action="complete"`} {
+		if !strings.Contains(page, part) {
+			t.Errorf("missing %q", part)
+		}
+	}
+	for _, part := range []string{"Junk buy now", "Broken article", "ZgotmplZ", "%!", "<no value>"} {
+		if strings.Contains(page, part) {
+			t.Errorf("unexpected %q", part)
+		}
+	}
+	round := briefingRound(t, page)
+	post := func(action string, entryID int64, want int) {
+		t.Helper()
+		status, body := c.postJSON("/ai-briefing", map[string]any{"action": action, "round_id": round, "entry_id": entryID})
+		if status != want {
+			t.Fatalf("%s: %d %s", action, status, body)
+		}
+	}
+	check := func(title, status string) {
+		t.Helper()
+		e, err := f.Store.NewEntryQueryBuilder(f.User.ID).WithEntryIDs(f.ID(title)).GetEntry()
+		if err != nil || e.Status != status {
+			t.Fatalf("%s expected %s, got %v err %v", title, status, e, err)
+		}
+	}
+	post("save", f.ID("Normal one"), 200)
+	post("save", -1, 400)
+	post("complete", 0, 200)
+	post("complete", 0, 400)
+	after := c.get("/ai-briefing")
+	if !strings.Contains(after, "Normal one") || strings.Contains(after, "Normal two") || !strings.Contains(after, "VPS Tokyo offer") {
+		t.Fatal("completion did not protect saved items and watches")
+	}
+	check("Normal two", model.EntryStatusUnread)
+	post("undo", 0, 200)
+	post("undo", 0, 400)
+	round = briefingRound(t, c.get("/ai-briefing"))
+	// Capture an older tab, save an item after capture and reclassify another.
+	post("remove", f.ID("Normal one"), 200)
+	f.FoldEntry(t, "Frankfurt server sale", .95)
+	if err := f.Store.ToggleStarred(f.User.ID, f.ID("Story A first")); err != nil {
+		t.Fatal(err)
+	}
+	post("read", 0, 200)
+	for _, title := range []string{"Normal one", "Story A first", "Junk buy now", "Broken article", "Frankfurt server sale", "VPS Tokyo offer", "Mega sale on hosting plans"} {
+		check(title, model.EntryStatusUnread)
+	}
+	check("Normal two", model.EntryStatusRead)
+	check("Story A copy", model.EntryStatusRead)
+	if err := f.Store.SetEntriesStatus(f.User.ID, []int64{f.ID("Normal two")}, model.EntryStatusRead); err != nil {
+		t.Fatal(err)
+	}
+	post("undo", 0, 200)
+	check("Normal two", model.EntryStatusRead)
+	check("Story A copy", model.EntryStatusUnread)
+	events, err := f.Store.AIFeedbackEvents(f.User.ID, time.Time{})
+	if err != nil || len(events) != 0 {
+		t.Fatalf("briefing actions must not generate training events: %+v %v", events, err)
+	}
+	post("compare", 0, 200)
+	post("compare", 0, 200)
+	if needed, err := f.Store.NeedsBriefingComparison(f.User.ID); err != nil || needed {
+		t.Fatalf("comparison missing %v", err)
+	}
+}
+
+func TestBriefingProviderCacheAndIsolation(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	c := login(t, f)
+	another := servertest.NewAIFixture(t)
+	other := login(t, another)
+	id := briefingRound(t, c.get("/ai-briefing"))
+	for _, payload := range []map[string]any{
+		{"action": "read", "round_id": id},
+		{"action": "save", "entry_id": f.ID("Normal one")},
+		{"action": "summarize", "entry_ids": []int64{f.ID("Normal one")}},
+		{"action": "minutes", "minutes": 0},
+		{"action": "complete", "entry_ids": []int64{f.ID("Normal two")}},
+	} {
+		if code, _ := other.postJSON("/ai-briefing", payload); code != 400 {
+			t.Errorf("invalid operation succeeded %+v %d", payload, code)
+		}
+	}
+	if code, _ := c.postJSON("/ai-briefing", map[string]any{"action": "minutes", "minutes": 3}); code != 200 || !strings.Contains(c.get("/ai-briefing"), `data-minutes="3"`) {
+		t.Fatal("preference was not saved")
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var req struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 2 || !strings.Contains(req.Messages[1].Content, "Summary of Normal one") {
+			t.Error("model did not receive the expected summaries")
+			http.Error(w, "invalid input", 400)
+			return
+		}
+		n := 1
+		if req.Model == "invalid" {
+			n = 99
+		}
+		content, _ := json.Marshal(fmt.Sprintf(`{"points":[{"text":"Sourced finding","sources":[%d]}]}`, n))
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%s}}],"usage":{"total_tokens":12}}`, content)
+	}))
+	defer server.Close()
+	cfg, err := f.Store.Integration(f.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AIProviderURL = server.URL
+	cfg.AIModel = "invalid,valid"
+	if err = f.Store.UpdateIntegration(cfg); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{"action": "summarize", "entry_ids": []int64{f.ID("Normal one"), f.ID("Normal two")}}
+	if err := f.Store.SaveBriefingArticle(f.User.ID, f.ID("Normal one"), true); err != nil {
+		t.Fatal(err)
+	}
+	for _, cached := range []bool{false, true} {
+		code, body := c.postJSON("/ai-briefing", payload)
+		if code != 200 || !strings.Contains(body, fmt.Sprintf(`"cached":%t`, cached)) || !strings.Contains(body, `"sources":[1]`) || !strings.Contains(body, "Sourced finding") {
+			t.Fatalf("bad topic result %d %s", code, body)
+		}
+	}
+	f.FoldEntry(t, "Normal one", .97)
+	for _, ids := range [][]int64{nil, {f.ID("Normal one")}, {f.ID("Normal two"), f.ID("Normal two")}, {f.ID("VPS Tokyo offer")}} {
+		if code, body := c.postJSON("/ai-briefing", map[string]any{"action": "summarize", "entry_ids": ids}); code != 400 {
+			t.Errorf("invalid sources %v accepted %d %s", ids, code, body)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected two attempts including fallback, got %d", calls.Load())
+	}
+	report, err := f.Store.BriefingReport(f.User.ID)
+	if err != nil || report.Requests != 2 || report.Tokens != 24 || report.CacheHits != 1 || report.Failures != 1 || report.Used != 2 {
+		t.Fatalf("bad usage report %+v %v", report, err)
+	}
+	cfg.AIEnabled = false
+	if err := f.Store.UpdateIntegration(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := c.getStatus("/ai-briefing"); code != 404 {
+		t.Fatalf("disabled reader returned %d", code)
+	}
+	if code, _ := c.postJSON("/ai-briefing", map[string]any{"action": "read", "round_id": id}); code != 400 {
+		t.Fatalf("disabled action returned %d", code)
+	}
+}
+
+func TestBriefingConcurrencyAndUsageLimit(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	c := login(t, f)
+	round := briefingRound(t, c.get("/ai-briefing"))
+	const readers = 10
+	type outcome struct {
+		id  int64
+		err error
+	}
+	claims := make(chan outcome, readers)
+	completions := make(chan error, readers)
+	for range readers {
+		go func() {
+			id, _, err := f.Store.ReserveBriefingGeneration(userID, "same-topic", "test")
+			claims <- outcome{id, err}
+		}()
+		go func() {
+			_, err := f.Store.CompleteBriefing(userID, round, false)
+			completions <- err
+		}()
+	}
+	reserved, completed := 0, 0
+	for range readers {
+		got := <-claims
+		if got.id > 0 && got.err == nil {
+			reserved++
+		} else if !errors.Is(got.err, storage.ErrBriefingBusy) {
+			t.Errorf("bad concurrent claim %+v", got)
+		}
+		if err := <-completions; err == nil {
+			completed++
+		} else if !errors.Is(err, storage.ErrBriefingExpired) {
+			t.Errorf("bad concurrent completion %v", err)
+		}
+	}
+	if reserved != 1 || completed != 1 {
+		t.Fatalf("got %d claims, %d completions", reserved, completed)
+	}
+	for i := range readers {
+		go func() {
+			id, _, err := f.Store.ReserveBriefingGeneration(userID, fmt.Sprintf("topic-%d", i), "test")
+			claims <- outcome{id, err}
+		}()
+	}
+	for range readers {
+		got := <-claims
+		if got.id > 0 && got.err == nil {
+			reserved++
+		} else if !errors.Is(got.err, storage.ErrBriefingLimit) {
+			t.Errorf("unexpected budget error %+v", got)
+		}
+	}
+	if reserved != storage.BriefingRequestLimit {
+		t.Fatalf("concurrent reservations %d", reserved)
+	}
+}
+
+func TestBriefingPreviousCoverage(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	db, err := database.NewConnectionPool(os.Getenv("TEST_DATABASE_URL"), 1, 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	agePrevious := func(days int) {
+		t.Helper()
+		_, err := db.Exec(`UPDATE entries SET published_at=(SELECT published_at FROM entries WHERE id=$1)-make_interval(days=>$2) WHERE id=$3 AND user_id=$4`, f.ID("Story A copy"), days, f.ID("Story A first"), f.User.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	agePrevious(7)
+	if err := f.Store.SetEntriesStatus(f.User.ID, []int64{f.ID("Story A first")}, model.EntryStatusRead); err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := f.Store.BriefingArticles(f.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, a := range list {
+		if a.PreviousID != 0 {
+			found++
+			if a.ID != f.ID("Story A copy") || a.PreviousID != f.ID("Story A first") || a.Previous != "Summary of Story A first" {
+				t.Fatalf("wrong previous coverage %+v", a)
+			}
+		}
+	}
+	if found != 1 {
+		t.Fatalf("expected a single continuation, got %d", found)
+	}
+	agePrevious(8)
+	list, _, err = f.Store.BriefingArticles(f.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) == 0 {
+		t.Fatal("missing current coverage")
+	}
+	for _, a := range list {
+		if a.PreviousID != 0 || a.Previous != "" {
+			t.Fatalf("expired source included %+v", a)
+		}
+	}
+}
+
+func TestBriefingObservationWindows(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	db, err := database.NewConnectionPool(os.Getenv("TEST_DATABASE_URL"), 1, 2, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	userID := f.User.ID
+	change := func(q string, args ...any) {
+		t.Helper()
+		result, err := db.Exec(q, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("expected one change, got %d (%v)", n, err)
+		}
+	}
+	a, b, c := f.ID("Normal one"), f.ID("Normal two"), f.ID("Story A first")
+	brief := &airanking.Briefing{Minutes: 3, EntryIDs: []int64{a, b, c}, Selected: []int64{a, b}, Baseline: []int64{a, c}}
+	shadow, err := f.Store.StartBriefing(userID, brief, true)
+	if err != nil || shadow <= 0 {
+		t.Fatalf("missing comparison %d %v", shadow, err)
+	}
+	if id, err := f.Store.StartBriefing(userID, brief, true); id != 0 || err != nil {
+		t.Fatalf("duplicate comparison %d %v", id, err)
+	}
+	if _, err := f.Store.CompleteBriefing(userID, shadow, true); !errors.Is(err, storage.ErrBriefingExpired) {
+		t.Fatalf("mutable comparison: %v", err)
+	}
+	if report, err := f.Store.BriefingReport(userID); err != nil || report.Samples != 0 {
+		t.Fatalf("premature results %+v %v", report, err)
+	}
+	change(`UPDATE ai_briefing_rounds SET started_at=now()-interval '25 hours' WHERE id=$1 AND user_id=$2`, shadow, userID)
+	if needed, err := f.Store.NeedsBriefingComparison(userID); err != nil || !needed {
+		t.Fatalf("expired comparison %v %v", needed, err)
+	}
+	// Insert times relative to the snapshot. Opens before and at the end of
+	// the 24-hour window, on other pages, and repeats must not inflate counts.
+	for i, event := range []struct {
+		entry int64
+		page  string
+		hours int
+	}{
+		{a, "ai-digest", 0}, {a, "ai-digest", 1}, {b, "ai-digest", 23}, {c, "ai-digest", -1}, {c, "ai-digest", 24}, {c, "briefing", 1},
+	} {
+		change(`INSERT INTO ai_feedback_events(user_id,entry_id,event_type,context,request_id,created_at)
+   SELECT user_id,$1,'opened',jsonb_build_object('page',$2::text),$3,started_at+make_interval(hours=>$4)
+   FROM ai_briefing_rounds WHERE id=$5 AND user_id=$6`, event.entry, event.page, fmt.Sprintf("comparison-%d", i), event.hours, shadow, userID)
+	}
+	report, err := f.Store.BriefingReport(userID)
+	if err != nil || report.Samples != 2 || report.SelectedOpens != 2 || report.BaselineOpens != 1 || report.Overlap != 1 || report.Picks != 0 {
+		t.Fatalf("wrong comparison %+v %v", report, err)
+	}
+
+	expired, err := f.Store.StartBriefing(userID, brief, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(`UPDATE ai_briefing_rounds SET started_at=now()-interval '24 hours' WHERE id=$1`, expired)
+	if _, err := f.Store.CompleteBriefing(userID, expired, true); !errors.Is(err, storage.ErrBriefingExpired) {
+		t.Fatalf("stale snapshot accepted %v", err)
+	}
+	id, err := f.Store.StartBriefing(userID, brief, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []model.AIFeedbackEvent{}
+	for i, entry := range []int64{a, a, c} {
+		events = append(events, model.AIFeedbackEvent{EntryID: entry, Type: airanking.EventOpened, Context: map[string]any{"page": "briefing", "source": "detail"}, RequestID: fmt.Sprintf("reading-%d", i)})
+	}
+	if inserted, err := f.Store.InsertAIFeedbackEvents(userID, events); err != nil || len(inserted) != 3 {
+		t.Fatalf("missing opens %v %v", inserted, err)
+	}
+	if changed, err := f.Store.CompleteBriefing(userID, id, false); err != nil || changed != 3 {
+		t.Fatalf("completion %d %v", changed, err)
+	}
+	report, err = f.Store.BriefingReport(userID)
+	if err != nil || report.UndoID != id || report.Completed != 1 || report.Picks != 2 || report.PickOpens != 1 {
+		t.Fatalf("wrong completed report %+v %v", report, err)
+	}
+	change(`UPDATE ai_briefing_rounds SET completed_at=now()-interval '24 hours',started_at=now()-interval '25 hours' WHERE id=$1`, id)
+	if err := f.Store.UndoBriefing(userID, id); !errors.Is(err, storage.ErrBriefingExpired) {
+		t.Fatalf("stale undo accepted %v", err)
+	}
+
+	generation, _, err := f.Store.ReserveBriefingGeneration(userID, "news", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(`UPDATE ai_briefing_generations SET started_at=now()-interval '90 seconds' WHERE id=$1`, generation)
+	retry, _, err := f.Store.ReserveBriefingGeneration(userID, "news", "model")
+	if err != nil || retry <= generation {
+		t.Fatalf("stuck reservation %d %v", retry, err)
+	}
+	content := []byte(`[{"text":"news","sources":[1]}]`)
+	if err := f.Store.FinishBriefingGeneration(userID, retry, content, 5); err != nil {
+		t.Fatal(err)
+	}
+	change(`UPDATE ai_briefing_generations SET started_at=now()-interval '24 hours' WHERE id=$1`, retry)
+	if used, err := f.Store.BriefingRequestCount(userID); err != nil || used != 1 {
+		t.Fatalf("wrong rolling cost %d %v", used, err)
+	}
+	if claim, cached, err := f.Store.ReserveBriefingGeneration(userID, "news", "model"); err != nil || claim != 0 || !strings.Contains(string(cached), "news") {
+		t.Fatalf("cache miss %d %s %v", claim, cached, err)
+	}
+	change(`UPDATE ai_briefing_generations SET started_at=now()-interval '7 days' WHERE id=$1`, retry)
+	if claim, cached, err := f.Store.ReserveBriefingGeneration(userID, "news", "model"); err != nil || claim <= retry || cached != nil {
+		t.Fatalf("expired cache %d %s %v", claim, cached, err)
+	}
+}
+
+func TestBriefingBatchBoundariesAndRetention(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	db, err := database.NewConnectionPool(os.Getenv("TEST_DATABASE_URL"), 1, 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	saved, discard := f.ID("Normal one"), f.ID("Normal two")
+	if err := f.Store.SaveBriefingArticle(userID, saved, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.SetEntriesStatus(userID, []int64{saved, discard}, model.EntryStatusRead); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.FlushHistory(userID); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := f.Store.NewEntryQueryBuilder(userID).WithEntryIDs(saved, discard).GetEntries()
+	if err != nil || len(kept) != 1 || kept[0].ID != saved {
+		t.Fatalf("incorrect history retention %v %v", kept, err)
+	}
+	insert := func(count int, prefix string) {
+		t.Helper()
+		result, err := db.Exec(`WITH batch AS (
+   INSERT INTO entries(user_id,feed_id,title,url,hash,published_at,changed_at)
+   SELECT $1,$2,$3::text||n,'https://example.org/'||n,$3::text||n,now()-n*interval '1 second',now()
+   FROM generate_series(1,$4::int) AS n RETURNING id,user_id
+  ) INSERT INTO entry_ai_analysis(entry_id,user_id,analysis,analysis_schema_version)
+    SELECT id,user_id,'{"summary":"Daily bulletin","content_type":"news","topics":["current"]}',1 FROM batch`, userID, f.FeedID, prefix, count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := result.RowsAffected(); err != nil || int(changed) != count {
+			t.Fatalf("inserted %d, expected %d, err %v", changed, count, err)
+		}
+	}
+	insert(601, "backlog")
+	list, total, err := f.Store.BriefingArticles(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := airanking.BuildBriefing(list, nil, time.Now(), 10)
+	if total != 604 || len(first.EntryIDs) != 600 || len(first.Watches) != 2 || len(first.Later) != 1 || first.Later[0].ID != saved {
+		t.Fatalf("unexpected batch total=%d entries=%d watched=%d saved=%d", total, len(first.EntryIDs), len(first.Watches), len(first.Later))
+	}
+	round, err := f.Store.StartBriefing(userID, &first, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert(1, "just arrived")
+	if changed, err := f.Store.CompleteBriefing(userID, round, true); err != nil || changed != 600 {
+		t.Fatalf("read %d err %v", changed, err)
+	}
+	remaining, total, err := f.Store.BriefingArticles(userID)
+	if err != nil || total != 5 || len(remaining) != 8 {
+		t.Fatalf("remaining %d total %d err %v", len(remaining), total, err)
+	}
+	for _, a := range remaining {
+		if a.Title == "just arrived1" {
+			return
+		}
+	}
+	t.Fatal("new arrival marked read")
+}

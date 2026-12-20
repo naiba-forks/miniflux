@@ -843,6 +843,7 @@ function openOriginalLinkFromEntryView(openLinkInCurrentTab) {
     const entryLink = document.querySelector(".entry h1 a");
     if (!entryLink) return;
 
+    recordArticleOpen(entryLink);
     const url = entryLink.getAttribute("href");
     if (openLinkInCurrentTab) {
         window.location.href = url;
@@ -863,6 +864,7 @@ function openOriginalLinkFromListView() {
     if (!currentItem || !originalLink) return;
 
     // Open the link
+    recordArticleOpen(originalLink);
     openNewTab(originalLink.getAttribute("href"));
 
     // Don't navigate or mark as read on starred page
@@ -906,6 +908,7 @@ function openCommentLinkAction(openLinkInCurrentTab) {
 function openSelectedItemAction() {
     const currentItemLink = document.querySelector(".current-item .item-title a");
     if (currentItemLink) {
+        recordArticleOpen(currentItemLink);
         window.location.href = currentItemLink.getAttribute("href");
     }
 }
@@ -1693,7 +1696,7 @@ function sendAIFeedback(events, keepalive = false) {
 }
 
 function aiDisplayContext(element) {
-    const page = document.querySelector(".items[data-ai-page]")?.dataset.aiPage || "";
+    const page = document.querySelector(".items[data-ai-page]")?.dataset.aiPage || (element.closest(".briefing") ? "briefing" : "");
     const item = element.closest(".item");
     return {
         page: page,
@@ -1820,15 +1823,22 @@ function initializeAIRankingHandlers() {
         }).catch((error) => showToastNotification("read", error.message));
     });
 
-    // Opening an article is an implicit preference.
-    const recordOpened = (event) => {
-        const item = event.target.closest(".items[data-ai-page] .item[data-ai-entry]");
-        if (!item) return;
-        if (!event.target.closest(".item-title a, a[data-original-link='true']")) return;
-        sendAIFeedback([{ entry_id: parseInt(item.dataset.id, 10), event_type: "opened", context: aiDisplayContext(item) }], true).catch(() => {});
-    };
-    document.addEventListener("click", recordOpened, true);
-    document.addEventListener("auxclick", (event) => { if (event.button === 1) recordOpened(event); }, true);
+    document.addEventListener("click", event => recordArticleOpen(event.target), true);
+    document.addEventListener("auxclick", event => {
+        if (event.button === 1) recordArticleOpen(event.target);
+    }, true);
+}
+
+// Record deliberate navigation only. Page loads, next/previous, scrolling,
+// mark-read preferences and browser restorations do not indicate interest.
+function recordArticleOpen(target) {
+    if (!document.body.dataset.aiTrackOpens || !document.body.dataset.aiFeedbackUrl) return;
+    const link = target.closest(".entry-item .item-title a, .entry-item a[data-original-link], .entry-header h1 a, section.entry a[data-original-link], a[data-ai-open]");
+    if (!link) return;
+    const id = Number(link.dataset.aiOpen || link.closest(".entry-item, section.entry")?.dataset.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    const source = link.matches("[data-original-link], .entry-header h1 a, [data-ai-original]") ? "original" : "detail";
+    sendAIFeedback([{ entry_id: id, event_type: "opened", context: { ...aiDisplayContext(link), source } }], true).catch(() => {});
 }
 
 /**

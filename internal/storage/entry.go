@@ -571,6 +571,7 @@ func (s *Storage) ArchiveEntries(status string, interval time.Duration, limit in
 				status=$1 AND
 				starred is false AND
 				share_code='' AND
+				NOT EXISTS (SELECT 1 FROM ai_briefing_progress p WHERE p.entry_id=entries.id AND p.saved_at IS NOT NULL) AND
 				created_at < now() - $2::interval
 			ORDER BY created_at ASC
 			FOR UPDATE SKIP LOCKED
@@ -676,12 +677,14 @@ func (s *Storage) ToggleStarred(userID int64, entryID int64) error {
 	return nil
 }
 
-// FlushHistory deletes all read entries (non-starred, non-shared) and records tombstones to prevent re-ingestion.
+// FlushHistory keeps starred, shared and saved-for-later entries and
+// records tombstones for the other read entries.
 func (s *Storage) FlushHistory(userID int64) error {
 	query := `
 		WITH deleted AS (
 			DELETE FROM entries
 			WHERE user_id=$1 AND status=$2 AND starred is false AND share_code=''
+			AND NOT EXISTS (SELECT 1 FROM ai_briefing_progress p WHERE p.entry_id=entries.id AND p.saved_at IS NOT NULL)
 			RETURNING feed_id, hash
 		)
 		INSERT INTO entry_tombstones (feed_id, hash)

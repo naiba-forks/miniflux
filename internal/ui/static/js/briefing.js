@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// The regular digest records a comparison without blocking navigation or
+// contacting the model. All other work is local to the briefing page.
+function initializeBriefing() {
+    const comparison = document.querySelector("[data-briefing-compare]");
+    if (comparison) {
+        sendPOSTRequest(comparison.href, { action: "compare" }).catch(() => {});
+    }
+    const root = document.querySelector("[data-briefing-url]");
+    if (!root) return;
+
+    const status = root.querySelector(".briefing-status");
+    const finish = root.querySelector("[data-briefing-action=complete]");
+    const mark = root.querySelector("[data-mark-briefing]");
+    let pendingSaves = 0;
+    let completing = false;
+
+    function updateCount() {
+        const count = root.querySelector("[data-read-count]");
+        if (count) {
+            count.textContent = root.querySelectorAll('[data-read-eligible] > .briefing-row > [data-save-briefing][aria-pressed="false"]').length;
+        }
+        if (finish) finish.disabled = completing || pendingSaves > 0;
+    }
+    updateCount();
+
+    async function post(data) {
+        const response = await sendPOSTRequest(root.dataset.briefingUrl, data);
+        const used = root.querySelector("[data-briefing-used]");
+        if (used && response.headers.has("X-Briefing-Requests")) {
+            used.textContent = response.headers.get("X-Briefing-Requests");
+        }
+        if (!response.ok) {
+            throw new Error(response.status === 429 ? root.dataset.limit : root.dataset.error);
+        }
+        return response.json();
+    }
+
+    async function summarize(button) {
+        const group = button.closest(".briefing-article, .briefing-topic");
+        const rows = group.matches(".briefing-article") ? [group] :
+            [...group.querySelectorAll("[data-briefing-id]")].filter(row => !row.parentElement.closest(".briefing-article")).slice(0, Number(button.dataset.summarize));
+        const output = group.querySelector(".briefing-points");
+        const progress = document.createElement("p");
+        progress.textContent = root.dataset.generation;
+        output.append(progress);
+        try {
+            const result = await post({ action: "summarize", entry_ids: rows.map(row => Number(row.dataset.briefingId)) });
+            const points = document.createDocumentFragment();
+            for (const point of result.points) {
+                const paragraph = document.createElement("p");
+                paragraph.dir = "auto";
+                paragraph.textContent = point.text;
+                for (const n of point.sources) {
+                    const title = rows[n - 1].querySelector(".briefing-title");
+                    const citation = title.cloneNode(false);
+                    citation.className = "briefing-citation";
+                    citation.textContent = "[" + n + "]";
+                    citation.title = title.textContent;
+                    citation.setAttribute("aria-label", title.textContent);
+                    paragraph.append(" ", citation);
+                }
+                points.append(paragraph);
+            }
+            output.replaceChildren(points);
+            button.hidden = true;
+            if (result.cached) output.append(document.createTextNode(root.dataset.cached));
+        } catch (error) {
+            progress.textContent = error.message;
+            setTimeout(() => progress.remove(), 6000);
+        }
+    }
+
+    root.addEventListener("click", async event => {
+        const button = event.target.closest("button[data-briefing-action],button[data-save-briefing],button[data-summarize]");
+        if (!button || button.disabled || completing) return;
+        status.textContent = "";
+        button.disabled = true;
+        const saving = button.hasAttribute("data-save-briefing");
+        try {
+            if (button.hasAttribute("data-summarize")) {
+                await summarize(button);
+            } else if (saving) {
+                pendingSaves++;
+                updateCount();
+                const keep = button.getAttribute("aria-pressed") !== "true";
+                await post({ action: keep ? "save" : "remove", entry_id: Number(button.dataset.saveBriefing) });
+                button.setAttribute("aria-pressed", String(keep));
+                button.textContent = keep ? root.dataset.saved : root.dataset.save;
+            } else {
+                let action = button.dataset.briefingAction;
+                if (action === "minutes") {
+                    await post({ action, minutes: Number(root.dataset.minutes) });
+                    button.textContent = "✓ " + button.textContent;
+                    button.hidden = true;
+                    status.textContent = button.textContent;
+                    return;
+                }
+                if (action === "complete" && mark.checked) {
+                    if (!window.confirm(mark.dataset.confirmRead)) return;
+                    action = "read";
+                }
+                completing = true;
+                await post({ action, round_id: Number(button.dataset.undo || root.dataset.round) });
+                // Loading a fresh snapshot also resets the optional read checkbox.
+                location.replace(root.dataset.briefingUrl + "?minutes=" + root.dataset.minutes);
+            }
+        } catch (error) {
+            completing = false;
+            status.textContent = root.dataset.error;
+            showToastNotification("read", root.dataset.error);
+        } finally {
+            if (saving) pendingSaves--;
+            button.disabled = false;
+            updateCount();
+        }
+    });
+}
+initializeBriefing();

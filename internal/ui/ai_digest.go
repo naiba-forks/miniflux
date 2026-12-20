@@ -78,6 +78,7 @@ func (h *handler) showAIDigestPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	view := view.New(h.tpl, r)
+	view.Set("compareBriefing", offset == 0 && total > 0)
 	view.Set("entries", entries)
 	view.Set("total", total)
 	view.Set("ai", aiView)

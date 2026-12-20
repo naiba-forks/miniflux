@@ -171,7 +171,8 @@ func toFeedbackEvent(event model.AIFeedbackEvent) airanking.FeedbackEvent {
 	// Legacy single reads on the folded page were saved with folded=false.
 	folded = folded || event.Context["page"] == "ai-folded"
 	exploration, _ := event.Context["exploration"].(bool)
-	return airanking.FeedbackEvent{SingleRead: event.Context["source"] == model.AISeenSourceSingle, Exploration: exploration, EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt, Folded: folded}
+	source, _ := event.Context["source"].(string)
+	return airanking.FeedbackEvent{OpenSource: source, SingleRead: event.Context["source"] == model.AISeenSourceSingle, Exploration: exploration, EntryID: event.EntryID, Type: event.Type, Reason: event.Reason, CreatedAt: event.CreatedAt, Folded: folded}
 }
 
 func entryFactsFromRow(row *storage.AIEntryTrainingRow) airanking.EntryFacts {

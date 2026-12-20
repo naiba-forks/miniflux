@@ -6,9 +6,12 @@
         {{ t "page.ai_digest.title" }}
         <span aria-hidden="true"> ({{ .total }})</span>
     </h1>
-    {{ if .entries }}
     <nav aria-label="{{ t "page.ai_digest.title" }} {{ t "menu.title" }}">
         <ul>
+            {{ if .showAIDigest }}
+            <li><a class="page-link" href="{{ routePath "/ai-briefing" }}"{{ if .compareBriefing }} data-briefing-compare{{ end }}>{{ icon "brain" }}{{ t "briefing.title" }}</a></li>
+            {{ end }}
+            {{ if .entries }}
             <li>
                 <button
                     class="page-button"
@@ -39,9 +42,9 @@
                     data-label-error="{{ t "error.http_internal_server_error" }}"
                 >{{ icon "brain" }}{{ t "page.ai_digest.generate_summary" }}</button>
             </li>
+            {{ end }}
         </ul>
     </nav>
-    {{ end }}
 </section>
 {{ end }}
 
@@ -123,7 +126,7 @@
     <ul class="ai-compact-list">
         {{ range .pendingEntries }}
         <li class="ai-compact-item">
-            <a class="ai-compact-title" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
+            <a class="ai-compact-title" data-ai-open="{{ .ID }}" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
             <div class="ai-compact-meta"><span>{{ .Feed.Title }}</span></div>
         </li>
         {{ end }}
@@ -138,7 +141,7 @@
     <ul class="ai-compact-list">
         {{ range .failedEntries }}
         <li class="ai-compact-item" data-ai-failed-id="{{ .ID }}">
-            <a class="ai-compact-title" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
+            <a class="ai-compact-title" data-ai-open="{{ .ID }}" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
             <div class="ai-compact-meta"><span>{{ .Feed.Title }}</span></div>
             <p class="ai-compact-summary ai-compact-error">{{ index $.failures .ID }}</p>
         </li>

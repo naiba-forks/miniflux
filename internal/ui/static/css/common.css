@@ -1826,3 +1826,75 @@ footer .elevator {
     color: var(--item-meta-focus-color);
     font-size: 0.85em;
 }
+
+/* Reading brief */
+.briefing-modes, .briefing-actions, .briefing-finish, .briefing-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .4rem 1rem;
+}
+
+.briefing-modes a, .briefing button {
+    background: none;
+    font: inherit;
+    border: 0;
+    color: var(--link-color);
+    padding: .4em 0;
+    cursor: pointer;
+    text-decoration: none;
+}
+
+.briefing-modes a[aria-current], .briefing button[aria-pressed=true] {
+    color: var(--body-color);
+    font-weight: 650;
+    box-shadow: inset 0 -2px var(--link-color);
+}
+
+.briefing button:hover, .briefing-modes a:hover, .briefing summary:hover {
+    text-decoration: underline;
+}
+
+.briefing button[disabled] { opacity: .6; cursor: progress; }
+.briefing { overflow-wrap: anywhere; line-height: 1.55; }
+.briefing h2 { font-size: 1.12em; margin: 1.6em 0 .4em; }
+.briefing h3 { font-size: 1em; margin: 0; }
+.briefing p, .briefing blockquote { margin: .35em 0; }
+.briefing blockquote { border-inline-start: 3px solid var(--hr-border-color); padding-inline-start: .8em; }
+.briefing summary { cursor: pointer; padding: .45em 0; }
+.briefing-article > details > summary, .briefing-meta, .briefing-actions, .briefing-report p {
+    font-size: .88em;
+    color: var(--item-meta-color, var(--body-color));
+}
+.briefing .briefing-article, .briefing-topic, .briefing-group {
+    border: 0;
+    border-bottom: 1px solid var(--hr-border-color);
+    margin: 0;
+    padding: .7em 0;
+}
+.briefing details > .briefing-article {
+    margin-inline-start: .5em;
+    padding-inline-start: .8em;
+    border-inline-start: 2px solid var(--hr-border-color);
+    border-bottom: 0;
+}
+.briefing-row { flex-wrap: nowrap; align-items: baseline; justify-content: space-between; }
+.briefing-row button { flex: none; max-width: 42%; font-size: .9em; }
+.briefing-title { font-weight: 550; text-decoration: none; }
+.briefing-citation { font-size: .9em; padding: .3em .1em; }
+.briefing > .briefing-actions { margin-block: .7rem; }
+.briefing-finish { margin-block: 1em; }
+.briefing-finish button {
+    background: var(--link-color);
+    color: var(--body-background);
+    padding: .55em 1em;
+    border-radius: .4em;
+    font-weight: 600;
+}
+.briefing-finish label { font-size: .9em; }
+@media screen and (max-width: 600px) {
+    .briefing-row { gap: .6em; }
+    .briefing button, .briefing summary { min-height: 40px; box-sizing: border-box; }
+    .briefing-finish button { width: 100%; }
+    .briefing-finish label { padding: .4em 0; }
+}

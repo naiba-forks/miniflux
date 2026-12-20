@@ -1,0 +1,150 @@
+{{ define "title" }}{{ t "briefing.title" }}{{ end }}
+
+{{ define "page_header" }}
+<section class="page-header" aria-labelledby="page-header-title">
+    <h1 id="page-header-title">{{ t "briefing.title" }}</h1>
+    <nav aria-label="{{ t "briefing.title" }}" class="briefing-modes">
+        <a href="{{ routePath "/ai-briefing" }}?minutes=3" {{ if eq .briefing.Minutes 3 }}aria-current="page"{{ end }}>{{ t "briefing.minutes" 3 }}</a>
+        <a href="{{ routePath "/ai-briefing" }}?minutes=10" {{ if eq .briefing.Minutes 10 }}aria-current="page"{{ end }}>{{ t "briefing.minutes" 10 }}</a>
+        <a href="{{ routePath "/ai-digest" }}">{{ t "page.ai_digest.title" }}</a>
+    </nav>
+</section>
+{{ end }}
+
+{{ define "briefing_article" }}
+{{ $highlight := .highlight }}
+{{ with .article }}
+<article class="item briefing-article" data-briefing-id="{{ .ID }}" {{ if not (or .Watch .Later .Starred) }}data-read-eligible{{ end }} {{ if .Explore }}data-ai-exploration="1"{{ end }}>
+    <div class="briefing-row">
+        <a class="briefing-title" dir="auto" data-ai-open="{{ .ID }}" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
+        <button type="button" data-save-briefing="{{ .ID }}" aria-pressed="{{ .Later }}" aria-label="{{ t "briefing.later" }} · {{ .Title }}">{{ if .Later }}{{ t "briefing.saved" }}{{ else }}{{ t "briefing.later" }}{{ end }}</button>
+    </div>
+    {{ if $highlight }}<p dir="auto">{{ .Preview }}</p>{{ end }}
+    <details>
+        <summary>{{ .Feed }} · {{ .Published.Format "01-02" }}{{ if .PreviousID }} · {{ t "briefing.updates" }}{{ end }}</summary>
+        {{ if .PreviousID }}
+            <blockquote><a href="{{ routePath "/unread/entry/%d" .PreviousID }}" data-ai-open="{{ .PreviousID }}">{{ t "briefing.previous" }}</a> · {{ .Previous }}</blockquote>
+        {{ end }}
+        {{ if or (not $highlight) (ne .Preview .Analysis.Summary) }}<p dir="auto">{{ .Analysis.Summary }}</p>{{ end }}
+        {{ if .Analysis.KeyPoints }}<ul>{{ range .Analysis.KeyPoints }}<li dir="auto">{{ . }}</li>{{ end }}</ul>{{ end }}
+        <div class="briefing-actions">
+            <a href="{{ .URL | untrustedURL }}" target="_blank" rel="noopener noreferrer" data-ai-open="{{ .ID }}" data-ai-original>{{ t "entry.external_link.label" }} {{ icon "external-link" }}</a>
+            <button type="button" aria-pressed="{{ .Up }}" data-ai-thumb-up="{{ .ID }}">{{ icon "thumb-up" }}{{ t "ai.thumb_up" }}</button>
+            <button type="button" aria-pressed="{{ .Down }}" data-ai-thumb-down="{{ .ID }}" data-ai-event="thumb_down">{{ icon "thumb-down" }}{{ t "ai.thumb_down" }}</button>
+            {{ if and .PreviousID (not .Later) (not .Watch) }}<button type="button" data-summarize="1">{{ t "briefing.updates" }}</button>{{ end }}
+        </div>
+        {{ template "ai_reason_picker" . }}
+        {{ if .PreviousID }}<div class="briefing-points" role="status"></div>{{ end }}
+    </details>
+    {{ if .Related }}
+    <details>
+        <summary>{{ plural "ai.cluster_other_sources" (len .Related) (len .Related) }}</summary>
+        {{ template "briefing_stack" .Related }}
+    </details>
+    {{ end }}
+</article>
+{{ end }}
+{{ end }}
+
+{{ define "briefing_list" }}
+    {{ range . }}{{ template "briefing_article" (dict "article" . "highlight" false) }}{{ end }}
+{{ end }}
+
+{{ define "briefing_stack" }}
+    {{ if le (len .) 20 }}
+        {{ template "briefing_list" . }}
+    {{ else }}
+        {{ range .Batches }}
+        <details>
+            <summary>{{ .Feed }} · {{ .Start }}–{{ .End }}</summary>
+            {{ template "briefing_list" .Items }}
+        </details>
+        {{ end }}
+    {{ end }}
+{{ end }}
+
+{{ define "content" }}
+{{ $b := .briefing }}
+{{ $r := .report }}
+<div class="briefing" data-briefing-url="{{ routePath "/ai-briefing" }}" data-round="{{ .roundID }}" data-minutes="{{ $b.Minutes }}"
+    data-save="{{ t "briefing.later" }}" data-saved="{{ t "briefing.saved" }}" data-error="{{ t "briefing.error" }}"
+    data-generation="{{ t "page.ai_digest.generating_summary" }}" data-limit="{{ t "briefing.limit" }}" data-cached="{{ t "briefing.cached" }}">
+    <div class="briefing-actions">
+        <span>{{ t "briefing.batch" (len $b.EntryIDs) $b.Total }}</span>
+        <button type="button" data-briefing-action="minutes">{{ t "briefing.default" }}</button>
+        {{ if not $r.Last.IsZero }}<span>{{ t "briefing.last" (elapsed .user.Timezone $r.Last) }}</span>{{ end }}
+        {{ if $r.UndoID }}<button type="button" data-briefing-action="undo" data-undo="{{ $r.UndoID }}">{{ t "ai.thumb_up_undo" }}</button>{{ end }}
+    </div>
+    <div role="status" class="briefing-status"></div>
+    <p class="briefing-meta">{{ t "briefing.usage" }} <span data-briefing-used>{{ $r.Used }}</span> / {{ $r.Limit }}</p>
+
+    {{ if $b.Later }}
+    <details class="briefing-group">
+        <summary>{{ t "briefing.later" }} ({{ len $b.Later }})</summary>
+        {{ template "briefing_stack" $b.Later }}
+    </details>
+    {{ end }}
+    {{ if $b.Watches }}
+    <h2>{{ t "ai.watches_matched" }} ({{ len $b.Watches }})</h2>
+    {{ template "briefing_list" $b.Watches }}
+    {{ end }}
+    {{ if $b.Picks }}
+    <h2>{{ t "briefing.picks" }}</h2>
+    {{ range $b.Picks }}{{ template "briefing_article" (dict "article" . "highlight" true) }}{{ end }}
+    {{ end }}
+    {{ if $b.Groups }}
+    <h2>{{ t "briefing.topics" }}</h2>
+    {{ range $b.Groups }}
+    <section class="briefing-topic">
+        <div class="briefing-row">
+            <h3 dir="auto">{{ .Topic }}</h3>
+            {{ if gt (len .Items) 1 }}
+            {{ $count := len .Items }}{{ if gt $count $.sourceLimit }}{{ $count = $.sourceLimit }}{{ end }}
+            <button type="button" data-summarize="{{ $count }}">{{ icon "brain" }}{{ t "briefing.summary" $count }}</button>
+            {{ end }}
+        </div>
+        <div class="briefing-points" role="status"><p dir="auto">{{ .Lead }}</p></div>
+        <details>
+            <summary>{{ plural "page.total_entry_count" (len .Items) (len .Items) }}</summary>
+            {{ template "briefing_stack" .Items }}
+        </details>
+    </section>
+    {{ end }}
+    {{ end }}
+    {{ if $b.Explore }}
+    <h2>{{ t "briefing.explore" }}</h2>
+    {{ template "briefing_list" $b.Explore }}
+    {{ end }}
+    {{ if $b.Other }}
+    <details class="briefing-group">
+        <summary>{{ t "briefing.other" }} ({{ len $b.Other }})</summary>
+        {{ template "briefing_stack" $b.Other }}
+    </details>
+    {{ end }}
+    {{ if $b.Older }}
+    <details class="briefing-group">
+        <summary>{{ t "briefing.older" }} ({{ len $b.Older }})</summary>
+        {{ template "briefing_stack" $b.Older }}
+    </details>
+    {{ end }}
+    <div class="briefing-actions">
+        <a href="{{ routePath "/ai-folded" }}">{{ t "ai.folded_title" }}</a>
+        <a href="{{ routePath "/ai-digest" }}">{{ t "page.ai_digest.title" }}</a>
+        <a href="{{ routePath "/unread" }}">{{ t "menu.unread" }}</a>
+    </div>
+    {{ if .roundID }}
+    <p class="briefing-meta">{{ t "briefing.finish_hint" }}</p>
+    <div class="briefing-finish">
+        <button type="button" data-briefing-action="complete">{{ t "briefing.finish" }}</button>
+        <label><input type="checkbox" data-mark-briefing data-confirm-read="{{ t "briefing.confirm" }}"> {{ t "briefing.mark" }} (<span data-read-count></span>)</label>
+    </div>
+    {{ else }}<p>{{ t "briefing.empty" }}</p>{{ end }}
+    <details class="briefing-group briefing-report">
+        <summary>{{ t "briefing.stats" }}</summary>
+        <p>{{ t "briefing.outcomes" $r.Completed $r.AverageSeconds $r.Folded $r.Corrections }}</p>
+        <p>{{ t "briefing.engagement" $r.Picks $r.PickOpens }}</p>
+        <p>{{ t "briefing.comparison" $r.Samples $r.SelectedOpens $r.BaselineOpens $r.Overlap }}</p>
+        <p>{{ t "briefing.calls" $r.Requests $r.Failures $r.CacheHits $r.Tokens }}</p>
+    </details>
+</div>
+{{ end }}

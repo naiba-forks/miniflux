@@ -1991,4 +1991,43 @@ var migrations = [...]func(tx *sql.Tx) error{
 		`)
 		return err
 	},
+	func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			ALTER TABLE ai_settings ADD COLUMN briefing_minutes smallint NOT NULL DEFAULT 10 CHECK (briefing_minutes IN (3,10));
+			CREATE TABLE ai_briefing_rounds (
+				id bigserial PRIMARY KEY,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				started_at timestamptz NOT NULL DEFAULT now(),
+				completed_at timestamptz,
+				undone_at timestamptz,
+				shadow boolean NOT NULL,
+				minutes smallint NOT NULL,
+				entry_ids bigint[] NOT NULL,
+				selected_ids bigint[] NOT NULL,
+				baseline_ids bigint[] NOT NULL,
+				read_ids bigint[] NOT NULL DEFAULT '{}'
+			);
+			CREATE INDEX ai_briefing_history ON ai_briefing_rounds(user_id, started_at DESC);
+			CREATE TABLE ai_briefing_progress (
+				entry_id bigint PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				saved_at timestamptz,
+				completed_at timestamptz
+			);
+			CREATE INDEX ai_briefing_saved ON ai_briefing_progress(user_id,saved_at) WHERE saved_at IS NOT NULL;
+			CREATE TABLE ai_briefing_generations (
+				id bigserial PRIMARY KEY,
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				cache_key text NOT NULL,
+				started_at timestamptz NOT NULL DEFAULT now(),
+				finished_at timestamptz,
+				model text NOT NULL,
+				result jsonb,
+				tokens int NOT NULL DEFAULT 0,
+				hits int NOT NULL DEFAULT 0
+			);
+			CREATE INDEX ai_briefing_cache ON ai_briefing_generations(user_id,started_at DESC);
+		`)
+		return err
+	},
 }

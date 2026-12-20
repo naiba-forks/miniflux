@@ -42,6 +42,7 @@
     data-webauthn-delete-all-url="{{ routePath "/webauthn/deleteall" }}"
     {{ end }}
     {{ if .user }}
+    {{ if .showAIDigest }}data-ai-track-opens="true"{{ end }}
     data-ai-feedback-url="{{ routePath "/ai-feedback" }}"
     data-ai-page-summary-url="{{ routePath "/ai-page-summary" }}"
     data-ai-page-summary-status-url="{{ routePath "/ai-page-summary-status" }}"

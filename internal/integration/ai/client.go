@@ -122,6 +122,10 @@ func (c *Client) completeWithFallback(systemPrompt, userMessage string, timeout 
 // chatWithModel sends one system + user message pair to /chat/completions
 // and returns the assistant text with any <think> block removed.
 func (c *Client) chatWithModel(modelName, systemPrompt, userMessage string, timeout time.Duration) (string, error) {
+	return c.chatWithUsage(modelName, systemPrompt, userMessage, timeout, nil)
+}
+
+func (c *Client) chatWithUsage(modelName, systemPrompt, userMessage string, timeout time.Duration, tokens *int) (string, error) {
 	requestPayload := chatCompletionRequest{
 		Model: modelName,
 		Messages: []chatMessage{
@@ -131,6 +135,9 @@ func (c *Client) chatWithModel(modelName, systemPrompt, userMessage string, time
 		Temperature: 0.3,
 	}
 
+	if tokens != nil {
+		requestPayload.MaxTokens = 800
+	}
 	requestBody, err := json.Marshal(requestPayload)
 	if err != nil {
 		return "", fmt.Errorf("ai: unable to encode request body: %v", err)
@@ -166,6 +173,9 @@ func (c *Client) chatWithModel(modelName, systemPrompt, userMessage string, time
 		return "", fmt.Errorf("ai: unable to parse response JSON: %v", err)
 	}
 
+	if tokens != nil {
+		*tokens = max(0, completionResp.Usage.TotalTokens)
+	}
 	if len(completionResp.Choices) == 0 {
 		return "", fmt.Errorf("ai: response contains no choices")
 	}
@@ -409,6 +419,7 @@ type chatMessage struct {
 
 // chatCompletionRequest is the request body for the OpenAI-compatible chat completions endpoint.
 type chatCompletionRequest struct {
+	MaxTokens   int           `json:"max_tokens,omitempty"`
 	Model       string        `json:"model"`
 	Messages    []chatMessage `json:"messages"`
 	Temperature float64       `json:"temperature"`
@@ -416,6 +427,9 @@ type chatCompletionRequest struct {
 
 // chatCompletionResponse is the response from the OpenAI-compatible chat completions endpoint.
 type chatCompletionResponse struct {
+	Usage struct {
+		TotalTokens int `json:"total_tokens"`
+	} `json:"usage"`
 	Choices []struct {
 		Message struct {
 			Content string `json:"content"`

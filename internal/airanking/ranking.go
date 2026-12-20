@@ -113,6 +113,7 @@ type FeedbackEvent struct {
 	Reason     string
 	CreatedAt  time.Time
 	SingleRead bool
+	OpenSource string
 	// Folded is true when the entry was in the folded section when the
 	// event happened (recorded by the web UI).
 	Folded      bool

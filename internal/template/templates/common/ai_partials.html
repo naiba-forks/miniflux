@@ -23,7 +23,7 @@
         <ul>
             {{ range .ClusterMembers }}
             <li>
-                <a href="{{ .URL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>
+                <a data-ai-original data-ai-open="{{ .EntryID }}" href="{{ .URL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>
                 <span class="item-ai-muted">{{ .FeedTitle }}</span>
                 <button type="button" class="item-ai-inline-action" data-ai-cluster-split="{{ .EntryID }}">{{ t "ai.cluster_split" }}</button>
             </li>
@@ -64,7 +64,7 @@ read with the page: they stay until they are reviewed. */}}
         {{ range .ai.Folded }}
         {{ $insight := index $.ai.Insights .ID }}
         <li class="ai-compact-item">
-            <a class="ai-compact-title" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
+            <a class="ai-compact-title" data-ai-open="{{ .ID }}" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a>
             <div class="ai-compact-meta">
                 <span>{{ .Feed.Title }}</span>
                 {{ template "ai_fold_reasons" $insight }}
