@@ -6,10 +6,8 @@ package ui // import "miniflux.app/v2/internal/ui"
 import (
 	json_parser "encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"miniflux.app/v2/internal/http/request"
@@ -114,152 +112,55 @@ func (h *handler) aiStopBackfill(w http.ResponseWriter, r *http.Request) {
 	response.NoContent(w, r)
 }
 
-type aiTestConnectionRequest struct {
-	ProviderURL string `json:"provider_url"`
-	APIKey      string `json:"api_key"`
-	Model       string `json:"model"`
+func (h *handler) aiProviderPreview(r *http.Request) (*ai.Client, error) {
+	var req struct {
+		ProviderURL string          `json:"provider_url"`
+		APIKey      string          `json:"api_key"`
+		Models      []model.AIModel `json:"models"`
+	}
+	if err := json_parser.NewDecoder(r.Body).Decode(&req); err != nil {
+		return nil, err
+	}
+	if err := validateAIModels(req.Models); err != nil {
+		return nil, err
+	}
+	req.ProviderURL = strings.TrimSpace(req.ProviderURL)
+	stored, err := h.store.Integration(request.UserID(r))
+	if err != nil {
+		return nil, errors.New("unable to load provider")
+	}
+	key, err := providerAPIKey(stored, req.ProviderURL, req.APIKey)
+	if err != nil {
+		return nil, err
+	}
+	if req.ProviderURL == "" || key == "" || len(req.Models) == 0 {
+		return nil, errors.New("provider URL, API key, and model are required")
+	}
+	return ai.NewClient(req.ProviderURL, key, req.Models), nil
+}
+
+func (h *handler) aiModelLimits(w http.ResponseWriter, r *http.Request) {
+	client, err := h.aiProviderPreview(r)
+	if err != nil {
+		response.JSONBadRequest(w, r, err)
+		return
+	}
+	limits, err := client.ModelLimits(r.Context())
+	if err != nil {
+		response.JSONBadRequest(w, r, err)
+		return
+	}
+	response.JSON(w, r, limits)
 }
 
 func (h *handler) aiTestConnection(w http.ResponseWriter, r *http.Request) {
-	var req aiTestConnectionRequest
-	if err := json_parser.NewDecoder(r.Body).Decode(&req); err != nil {
+	client, err := h.aiProviderPreview(r)
+	if err == nil {
+		err = client.TestConnection()
+	}
+	if err != nil {
 		response.JSONBadRequest(w, r, err)
 		return
 	}
-
-	req.ProviderURL = strings.TrimSpace(req.ProviderURL)
-	req.APIKey = strings.TrimSpace(req.APIKey)
-	req.Model = strings.TrimSpace(req.Model)
-	// The settings page never echoes the stored key; an empty field means
-	// "use the stored key".
-	if req.APIKey == "" {
-		if stored, err := h.store.Integration(request.UserID(r)); err == nil {
-			req.APIKey = stored.AIAPIKey
-		}
-	}
-	if req.ProviderURL == "" || req.APIKey == "" || req.Model == "" {
-		response.JSONBadRequest(w, r, errors.New("provider URL, API key, and model are required"))
-		return
-	}
-
-	if err := ai.NewClient(req.ProviderURL, req.APIKey, req.Model).TestConnection(); err != nil {
-		response.JSONBadRequest(w, r, err)
-		return
-	}
-
 	response.JSON(w, r, map[string]bool{"ok": true})
-}
-
-type pageSummaryResult struct {
-	Status  string `json:"status"`
-	Summary string `json:"summary,omitempty"`
-	Error   string `json:"error,omitempty"`
-}
-
-var activePageSummaries sync.Map
-
-type aiPageSummaryRequest struct {
-	EntryIDs []int64 `json:"entry_ids"`
-}
-
-func (h *handler) aiPageSummary(w http.ResponseWriter, r *http.Request) {
-	userID := request.UserID(r)
-
-	var req aiPageSummaryRequest
-	if err := json_parser.NewDecoder(r.Body).Decode(&req); err != nil {
-		response.JSONBadRequest(w, r, err)
-		return
-	}
-
-	if len(req.EntryIDs) == 0 {
-		response.JSONBadRequest(w, r, errors.New("entry_ids is required"))
-		return
-	}
-
-	userIntegrations, err := h.store.Integration(userID)
-	if err != nil {
-		response.JSONServerError(w, r, err)
-		return
-	}
-
-	if !userIntegrations.AIEnabled || userIntegrations.AIProviderURL == "" || userIntegrations.AIAPIKey == "" || userIntegrations.AIModel == "" {
-		response.JSONBadRequest(w, r, errors.New("AI integration is not configured"))
-		return
-	}
-
-	user, err := h.store.UserByID(userID)
-	if err != nil {
-		response.JSONServerError(w, r, err)
-		return
-	}
-
-	var summaryParts []string
-	for _, entryID := range req.EntryIDs {
-		builder := h.store.NewEntryQueryBuilder(userID)
-		builder.WithEntryIDs(entryID)
-		entry, entryErr := builder.GetEntry()
-		if entryErr != nil || entry == nil {
-			continue
-		}
-		if entry.AISummary != "" {
-			feedTitle := ""
-			if entry.Feed != nil {
-				feedTitle = entry.Feed.Title
-			}
-			summaryParts = append(summaryParts, fmt.Sprintf("[Source: %s] %s: %s", feedTitle, entry.Title, entry.AISummary))
-		}
-	}
-
-	if len(summaryParts) == 0 {
-		response.JSONBadRequest(w, r, errors.New("no entries with AI summaries found"))
-		return
-	}
-
-	combinedInput := ""
-	for _, part := range summaryParts {
-		combinedInput += part + "\n\n"
-	}
-
-	activePageSummaries.Store(userID, &pageSummaryResult{Status: "running"})
-
-	go func() {
-		client := ai.NewClient(
-			userIntegrations.AIProviderURL,
-			userIntegrations.AIAPIKey,
-			userIntegrations.AIModel,
-		)
-
-		result, err := client.GeneratePageSummary(combinedInput, user.Language)
-		if err != nil {
-			activePageSummaries.Store(userID, &pageSummaryResult{
-				Status: "error",
-				Error:  err.Error(),
-			})
-			return
-		}
-
-		activePageSummaries.Store(userID, &pageSummaryResult{
-			Status:  "done",
-			Summary: result,
-		})
-	}()
-
-	response.JSONAccepted(w, r)
-}
-
-func (h *handler) aiPageSummaryStatus(w http.ResponseWriter, r *http.Request) {
-	userID := request.UserID(r)
-
-	val, ok := activePageSummaries.Load(userID)
-	if !ok {
-		response.JSON(w, r, &pageSummaryResult{Status: "idle"})
-		return
-	}
-
-	result := val.(*pageSummaryResult)
-	response.JSON(w, r, result)
-
-	if result.Status == "done" || result.Status == "error" {
-		activePageSummaries.Delete(userID)
-	}
 }

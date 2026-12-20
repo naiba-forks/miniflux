@@ -8,12 +8,13 @@ Regularly synced with upstream Miniflux to stay current with bug fixes and impro
 Fork Features
 -------------
 
-### AI Summary & Digest
+### Reading brief
 
-- Per-user OpenAI-compatible API configuration for automatic article summarization.
-- AI Digest page with scoring, one-click page summary generation, and batch mark-as-read.
-- Language-aware: summaries generated in the user's preferred language.
-- Backfill support: batch-process existing articles with start/stop controls.
+- Choose a 3- or 10-minute brief. Follow developing stories with linked sources and the last report you read. All articles, folded items and the unread list remain accessible.
+- Opening the brief uses stored results. The optional synthesis covers up to 12 highlighted sources. Each provider attempt counts toward six synthesis requests per rolling 24 hours. Finishing a brief keeps articles unread unless you opt in.
+- Configure OpenAI-compatible models in priority order in AI settings. Input, output and context limits apply per model. The request planner conservatively budgets one token per UTF-8 byte plus chat framing.
+- Background processing checks embeddings and learned preferences first. High-confidence likely rejections with repeated explicit feedback can use a labeled excerpt. Other articles share requests in groups of up to four, retaining separate watch checks, rankings and feedback.
+- The 14-day report tracks requests, failures, cache hits and provider-reported tokens. Matching results can be reused within a user's account for seven days. Forced backfill bypasses that cache.
 
 ### Web Scraper Engine
 
@@ -26,15 +27,13 @@ Fork Features
 - Standard HTTPS fetching uses upstream [uTLS](https://github.com/refraction-networking/utls) with its Chrome ClientHello preset, including through HTTP, HTTPS, and SOCKS5 proxies.
 - Certificate validation, private-network restrictions, and the per-feed HTTP/2 setting still apply. HTTP/2 frames and HTTP headers are not browser-impersonated; this does not execute JavaScript or solve CAPTCHA challenges.
 
-### JavaScript Rendering (Obscura)
+### JavaScript Rendering (Moli)
 
-- Optional stealth headless browser rendering via [Obscura](https://github.com/h4ckf0r0day/obscura) for JavaScript-heavy websites.
-- Lightweight V8-based rendering with Chrome DevTools Protocol automation.
-- Two-stage content extraction: Obscura renders the page, then [Defuddle](https://github.com/kepano/defuddle) extracts the article content server-side.
-- Works with both RSS feeds (fetch original content) and Web Scraper feeds (render listing pages + article detail pages).
-- Per-feed proxy support (`--proxy`); render failures are surfaced instead of falling back to standard HTTP fetching.
-- The Docker image pins Obscura v0.2.6's `no-render-stealth` build; Rod remains on the latest stable v0.116.2.
-- Private/local network access is blocked by default. Set `OBSCURA_ALLOW_PRIVATE_NETWORKS=1` only for feeds that intentionally require it.
+- The Docker image includes [Moli](https://github.com/lexmount/moli) v1.1.32. Set `MOLI_ENABLED=1` and enable JavaScript rendering on the feeds that need it. For a custom installation, set `MOLI_BINARY_PATH` (default `/usr/bin/moli`).
+- Standard feeds use Go HTTP. For selected feeds, Moli renders Web Scraper listings and article pages. RSS/Atom feed documents still use HTTP. Enable original content fetching to render RSS articles automatically.
+- Each render uses an isolated temporary directory. [Defuddle](https://github.com/kepano/defuddle) extracts article content from the rendered DOM locally. Failed renders never trigger another fetch or launch another browser.
+- Direct access to private networks is blocked by default. Only set `MOLI_ALLOW_PRIVATE_NETWORKS=1` for trusted deployments that require it. When a proxy resolves target hostnames, the proxy must enforce its own network restrictions.
+- Upgrades recognize `OBSCURA_ENABLED` and `OBSCURA_ALLOW_PRIVATE_NETWORKS` as deprecated aliases. Old binary paths and browser-specific flags are ignored.
 
 Upstream Features
 -----------------

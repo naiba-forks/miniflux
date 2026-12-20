@@ -1457,21 +1457,80 @@ footer .elevator {
     display: none;
 }
 
-.ai-page-summary-content {
-    margin: 0 0 1.5em;
-    padding: 0.8em 1em;
-    border: 1px solid var(--entry-header-border-color, #ddd);
-    border-radius: 4px;
-    background: var(--body-background, #fff);
+#ai-provider,
+#ai-profile {
+    min-width: 0;
 }
 
-.ai-page-summary-content #ai-read-aloud-btn {
-    margin-bottom: 0.5em;
+#ai-profile textarea,
+#ai-profile .button {
+    box-sizing: border-box;
+    max-width: 100%;
 }
 
-.ai-page-summary-text {
-    line-height: 1.6;
-    white-space: pre-wrap;
+#ai-profile .button {
+    white-space: normal;
+}
+
+#ai-provider input:not([type="checkbox"]) {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+}
+
+#ai-provider .buttons,
+.ai-model-actions {
+    display: flex;
+    gap: .5em;
+    flex-wrap: wrap;
+}
+
+.ai-model-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 .6em;
+    align-items: center;
+    padding-block: .6em;
+    border-block-start: 1px solid var(--item-border-color);
+}
+
+#ai-provider .form-help {
+    color: inherit;
+    opacity: .82;
+}
+
+.ai-model-name span {
+    font-weight: 500;
+}
+
+.ai-model-row:not(:first-child) .ai-primary-model,
+.ai-model-row:first-child .ai-fallback-model,
+.ai-model-row:first-child [data-move-model] {
+    display: none;
+}
+
+.ai-model-limits {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: end;
+    gap: .6em;
+    font-size: .9em;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+    .ai-model-name {
+        display: contents;
+    }
+
+    .ai-model-name input {
+        grid-column: 1 / -1;
+    }
+
+    .ai-model-actions {
+        grid-area: 1 / 2;
+    }
 }
 
 .ai-processing-status {
@@ -1881,6 +1940,14 @@ footer .elevator {
 .briefing-row { flex-wrap: nowrap; align-items: baseline; justify-content: space-between; }
 .briefing-row button { flex: none; max-width: 42%; font-size: .9em; }
 .briefing-title { font-weight: 550; text-decoration: none; }
+.briefing-highlight { line-height: 1.6; }
+.briefing-highlight strong { color: var(--link-color); margin-inline-end: .4em; }
+.briefing-highlight .briefing-meta { padding-inline-start: .7em; border-inline-start: 2px solid var(--hr-border-color); }
+.briefing-points:not(:empty) {
+    margin-block: .6em;
+    padding: .3em 1em;
+    border-inline-start: 3px solid var(--link-color);
+}
 .briefing-citation { font-size: .9em; padding: .3em .1em; }
 .briefing > .briefing-actions { margin-block: .7rem; }
 .briefing-finish { margin-block: 1em; }

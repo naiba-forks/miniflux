@@ -155,9 +155,7 @@ func (s *Storage) StartBriefing(userID int64, b *airanking.Briefing, shadow bool
         (started_at<now()-interval '31 days' OR (NOT shadow AND completed_at IS NULL AND started_at<now()-interval '1 day'))`, userID); err != nil {
 		return 0, err
 	}
-	if _, err = tx.Exec(`DELETE FROM ai_briefing_generations WHERE user_id=$1 AND started_at<now()-interval '31 days'`, userID); err != nil {
-		return 0, err
-	}
+
 	var id int64
 	err = tx.QueryRow(`INSERT INTO ai_briefing_rounds(user_id,minutes,shadow,entry_ids,selected_ids,baseline_ids)
         SELECT $1::bigint,$2,$3::boolean,$4,COALESCE($5::bigint[],'{}'),COALESCE($6::bigint[],'{}')
@@ -270,4 +268,25 @@ func (s *Storage) UndoBriefing(userID, roundID int64) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// PreviousAIReport uses the same visibility and time boundary as the
+// reader. A newly matched report may not have a cluster ID yet.
+func (s *Storage) PreviousAIReport(userID, matchID int64, published time.Time, entryID int64) (int64, string, error) {
+	var id int64
+	var summary string
+	err := s.db.QueryRow(`SELECT e.id,a.analysis->>'summary'
+		FROM entry_ai_analysis anchor JOIN entry_ai_analysis a
+			ON (a.entry_id=anchor.entry_id OR a.cluster_id=anchor.cluster_id)
+		JOIN entries e ON e.id=a.entry_id JOIN feeds f ON f.id=e.feed_id JOIN categories c ON c.id=f.category_id
+		LEFT JOIN ai_briefing_progress p ON p.entry_id=e.id AND p.user_id=e.user_id
+		WHERE anchor.user_id=$1 AND anchor.entry_id=$2 AND a.user_id=$1 AND e.user_id=$1
+		AND NOT a.folded AND NOT f.hide_globally AND NOT c.hide_globally
+		AND (e.status='read' OR (e.status='unread' AND p.completed_at IS NOT NULL))
+		AND e.published_at >= $3::timestamptz-interval '7 days' AND (e.published_at,e.id)<($3,$4)
+		ORDER BY e.published_at DESC,e.id DESC LIMIT 1`, userID, matchID, published, entryID).Scan(&id, &summary)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", nil
+	}
+	return id, summary, err
 }

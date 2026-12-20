@@ -4,12 +4,14 @@
 package integration_test
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -703,5 +705,68 @@ func TestRankingUpgradeRebuildsSameDayWithSingleReadsOnly(t *testing.T) {
 		if err != nil || latest == nil || latest.StoredFeatureSchema != airanking.FeatureSchemaVersion || latest.Model.Version != version+1 || latest.TrainingEvents != 2 || latest.Model.Mean[0] >= 0 || latest.Model.PreAnalysis == nil {
 			t.Fatalf("upgrade retrain: %+v %v", latest, err)
 		}
+	}
+}
+
+func TestAIAnalysisExcludesStoredChallengeFromBothRequests(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	cfg, err := f.Store.Integration(f.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := f.Store.AISettings(f.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const title = "Major release published"
+	const challenge = "Performing security verification. This website uses a security service to protect against malicious bots."
+	entry := model.NewEntry()
+	entry.Title, entry.Content, entry.Date, entry.Hash, entry.URL = title, challenge, time.Now(), "stored-challenge", "https://example.org/release"
+	if created, err := f.Store.InsertEntryForFeed(f.User.ID, f.FeedID, entry); err != nil || !created {
+		t.Fatalf("could not create article: %v", err)
+	}
+	// Inspect the actual HTTP bodies and forward them to the fixture services.
+	var embeddingCalls, chatCalls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dest := cfg.AIProviderURL
+		data, err := io.ReadAll(r.Body)
+		if err != nil || !strings.Contains(string(data), title) || strings.Contains(string(data), "security verification") {
+			t.Error("article title missing or challenge leaked to provider")
+		}
+		if r.URL.Path == "/embeddings" {
+			dest = settings.EmbeddingURL
+			embeddingCalls.Add(1)
+		} else if r.URL.Path == "/chat/completions" {
+			chatCalls.Add(1)
+		} else {
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+			w.WriteHeader(400)
+			return
+		}
+		resp, err := http.Post(dest+r.URL.Path, "application/json", bytes.NewReader(data))
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(500)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+	updated := *settings
+	updated.EmbeddingURL = proxy.URL
+	if err := f.Store.UpdateAISettings(&updated); err != nil {
+		t.Fatal(err)
+	}
+	provider := *cfg
+	provider.AIProviderURL = proxy.URL
+	for range 2 {
+		if err := integration.AnalyzeEntryNow(f.Store, &provider, "en_US", entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if embeddingCalls.Load() != 1 || chatCalls.Load() != 1 || entry.AISummary != "Summary of "+title || entry.Content != challenge {
+		t.Errorf("expected one analysis from title, unchanged original: embedding=%d chat=%d summary=%q", embeddingCalls.Load(), chatCalls.Load(), entry.AISummary)
 	}
 }

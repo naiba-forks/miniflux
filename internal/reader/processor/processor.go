@@ -53,16 +53,7 @@ func ProcessFeedEntries(store *storage.Storage, feed *model.Feed, userID int64, 
 		slog.Int64("feed_id", feed.ID),
 	)
 
-	requestBuilder := fetcher.NewRequestBuilder().
-		WithUserAgent(feed.UserAgent, config.Opts.HTTPClientUserAgent()).
-		WithCookie(feed.Cookie, feed.FeedURL).
-		WithTimeout(config.Opts.HTTPClientTimeout()).
-		WithProxyRotator(proxyrotator.ProxyRotatorInstance).
-		WithCustomFeedProxyURL(feed.ProxyURL).
-		WithCustomApplicationProxyURL(config.Opts.HTTPClientProxyURL()).
-		UseCustomApplicationProxyURL(feed.FetchViaProxy).
-		IgnoreTLSErrors(feed.AllowSelfSignedCertificates).
-		DisableHTTP2(feed.DisableHTTP2)
+	requestBuilder := articleRequestBuilder(feed)
 
 	// Processing older entries first ensures that their creation timestamp is lower than newer entries.
 	for _, entry := range slices.Backward(feed.Entries) {
@@ -98,10 +89,10 @@ func ProcessFeedEntries(store *storage.Storage, feed *model.Feed, userID int64, 
 		entryIsNew := store.IsNewEntry(feed.ID, entry.Hash)
 		contentExtractedSuccessfully := false
 		// For web_scraper feeds, UseJSRender also triggers full content fetching
-		// via Obscura headless browser, even when Crawler is not explicitly
+		// via Moli, even when Crawler is not explicitly
 		// enabled. The web scraper's listing page only provides summaries; JS
 		// rendering each entry's detail page extracts the full article content.
-		shouldFetchContent := feed.Crawler || (feed.FeedSourceType == "web_scraper" && feed.UseJSRender && config.Opts.ObscuraEnabled())
+		shouldFetchContent := feed.Crawler || (feed.FeedSourceType == "web_scraper" && feed.UseJSRender && config.Opts.MoliEnabled())
 		if shouldFetchContent && (entryIsNew || forceRefresh) {
 			slog.Debug("Scraping entry",
 				slog.Int64("user_id", user.ID),
@@ -114,68 +105,13 @@ func ProcessFeedEntries(store *storage.Storage, feed *model.Feed, userID int64, 
 				slog.Bool("force_refresh", forceRefresh),
 			)
 
-			// Use Obscura headless JS rendering when enabled for this feed.
-			// Don't fallback to HTTP scraper — it would hit the same network
-			// issues and mask the real headless rendering error.
-			if feed.UseJSRender && config.Opts.ObscuraEnabled() {
-				slog.Debug("Rendering entry with Obscura headless browser",
-					slog.Int64("user_id", user.ID),
-					slog.String("entry_url", entry.URL),
-					slog.Int64("feed_id", feed.ID),
-				)
-				renderedContent, renderErr := headless.RenderPage(entry.URL, ResolveProxyURLForHeadless(feed), feed.ID)
-				if renderErr != nil {
-					slog.Warn("Unable to render entry with headless browser",
-						slog.Int64("user_id", user.ID),
-						slog.String("entry_url", entry.URL),
-						slog.Any("error", renderErr),
-					)
-				} else if renderedContent == "" {
-					slog.Warn("Headless browser returned empty content",
-						slog.Int64("user_id", user.ID),
-						slog.String("entry_url", entry.URL),
-						slog.Int64("feed_id", feed.ID),
-					)
-				} else {
-					entry.Content = minifyContent(renderedContent)
-					contentExtractedSuccessfully = true
-				}
-			}
-
-			if !contentExtractedSuccessfully && !(feed.UseJSRender && config.Opts.ObscuraEnabled()) {
-				startTime := time.Now()
-
-				scrapedPageBaseURL, extractedContent, scraperErr := scraper.ScrapeWebsite(
-					requestBuilder,
-					entry.URL,
-					feed.ScraperRules,
-				)
-
-				if scrapedPageBaseURL != "" {
-					webpageBaseURL = scrapedPageBaseURL
-				}
-
-				if config.Opts.HasMetricsCollector() {
-					status := metric.StatusSuccess
-					if scraperErr != nil {
-						status = metric.StatusError
-					}
-					metric.ScraperRequestDuration.WithLabelValues(status).Observe(time.Since(startTime).Seconds())
-				}
-
-				if scraperErr != nil {
-					slog.Warn("Unable to scrape entry",
-						slog.Int64("user_id", user.ID),
-						slog.String("entry_url", entry.URL),
-						slog.Int64("feed_id", feed.ID),
-						slog.String("feed_url", urllib.RedactedURL(feed.FeedURL)),
-						slog.Any("error", scraperErr),
-					)
-				} else if extractedContent != "" {
-					// We replace the entry content only if the scraper doesn't return any error.
-					entry.Content = minifyContent(extractedContent)
-					contentExtractedSuccessfully = true
-				}
+			baseURL, content, err := fetchArticleContent(requestBuilder, feed, entry.URL)
+			if err != nil {
+				slog.Warn("Unable to scrape entry, keeping feed content", slog.Int64("user_id", user.ID), slog.Int64("feed_id", feed.ID), slog.String("entry_url", entry.URL), slog.Any("error", err))
+			} else {
+				webpageBaseURL = baseURL
+				entry.Content = content
+				contentExtractedSuccessfully = true
 			}
 		}
 
@@ -214,12 +150,8 @@ func ProcessFeedEntries(store *storage.Storage, feed *model.Feed, userID int64, 
 	feed.Entries = filteredEntries
 }
 
-// ProcessEntryWebPage downloads the entry web page and apply rewrite rules.
-func ProcessEntryWebPage(feed *model.Feed, entry *model.Entry, user *model.User) error {
-	startTime := time.Now()
-	entry.URL = rewrite.RewriteEntryURL(feed, entry)
-
-	requestBuilder := fetcher.NewRequestBuilder().
+func articleRequestBuilder(feed *model.Feed) *fetcher.RequestBuilder {
+	return fetcher.NewRequestBuilder().
 		WithUserAgent(feed.UserAgent, config.Opts.HTTPClientUserAgent()).
 		WithCookie(feed.Cookie, feed.FeedURL).
 		WithTimeout(config.Opts.HTTPClientTimeout()).
@@ -229,66 +161,59 @@ func ProcessEntryWebPage(feed *model.Feed, entry *model.Entry, user *model.User)
 		UseCustomApplicationProxyURL(feed.FetchViaProxy).
 		IgnoreTLSErrors(feed.AllowSelfSignedCertificates).
 		DisableHTTP2(feed.DisableHTTP2)
+}
 
-	var webpageBaseURL string
-	var extractedContent string
-	var scraperErr error
-
-	useHeadless := feed.UseJSRender && config.Opts.ObscuraEnabled()
-
-	if useHeadless {
-		slog.Debug("Rendering entry with Obscura headless browser",
-			slog.String("entry_url", entry.URL),
-			slog.Int64("feed_id", feed.ID),
-		)
-		renderedContent, renderErr := headless.RenderPage(entry.URL, ResolveProxyURLForHeadless(feed), feed.ID)
-		if renderErr != nil {
-			return fmt.Errorf("headless JS rendering failed: %w", renderErr)
-		} else if renderedContent == "" {
-			slog.Warn("Headless browser returned empty content",
-				slog.String("entry_url", entry.URL),
-				slog.Int64("feed_id", feed.ID),
-			)
-		} else {
-			extractedContent = renderedContent
+// Use one extraction path for automatic and manual fetches. A failed JS
+// render never triggers another request via the HTTP scraper.
+func fetchArticleContent(builder *fetcher.RequestBuilder, feed *model.Feed, pageURL string) (string, string, error) {
+	start := time.Now()
+	var baseURL, content string
+	var err error
+	if feed.UseJSRender && config.Opts.MoliEnabled() {
+		baseURL, content, err = headless.RenderPage(pageURL, ResolveProxyURLForHeadless(feed))
+		if err != nil {
+			err = fmt.Errorf("headless JS rendering failed: %w", err)
 		}
+	} else {
+		baseURL, content, err = scraper.ScrapeWebsite(builder, pageURL, feed.ScraperRules)
 	}
-
-	if extractedContent == "" && !useHeadless {
-		webpageBaseURL, extractedContent, scraperErr = scraper.ScrapeWebsite(
-			requestBuilder,
-			entry.URL,
-			feed.ScraperRules,
-		)
+	if err == nil {
+		err = scraper.ValidateArticleContent(content)
 	}
-
 	if config.Opts.HasMetricsCollector() {
 		status := metric.StatusSuccess
-		if scraperErr != nil {
+		if err != nil {
 			status = metric.StatusError
 		}
-		metric.ScraperRequestDuration.WithLabelValues(status).Observe(time.Since(startTime).Seconds())
+		metric.ScraperRequestDuration.WithLabelValues(status).Observe(time.Since(start).Seconds())
 	}
-
-	if scraperErr != nil {
-		return scraperErr
+	if err != nil {
+		return "", "", err
 	}
+	return baseURL, minifyContent(content), nil
+}
 
-	if extractedContent != "" {
-		entry.Content = minifyContent(extractedContent)
-		if user.ShowReadingTime {
-			entry.ReadingTime = readingtime.EstimateReadingTime(entry.Content, user.DefaultReadingSpeed, user.CJKReadingSpeed)
-		}
+// ProcessEntryWebPage downloads the entry web page and apply rewrite rules.
+func ProcessEntryWebPage(feed *model.Feed, entry *model.Entry, user *model.User) error {
+	pageURL := rewrite.RewriteEntryURL(feed, entry)
+	requestBuilder := articleRequestBuilder(feed)
+
+	baseURL, content, err := fetchArticleContent(requestBuilder, feed, pageURL)
+	if err != nil {
+		return err
 	}
-
-	rewrite.ApplyContentRewriteRules(entry, entry.Feed.RewriteRules)
-	entry.Content = sanitizer.SanitizeHTML(webpageBaseURL, entry.Content, &sanitizer.SanitizerOptions{OpenLinksInNewTab: user.OpenExternalLinksInNewTab})
+	entry.URL, entry.Content = pageURL, content
+	rewrite.ApplyContentRewriteRules(entry, feed.RewriteRules)
+	entry.Content = sanitizer.SanitizeHTML(baseURL, entry.Content, &sanitizer.SanitizerOptions{OpenLinksInNewTab: user.OpenExternalLinksInNewTab})
+	if user.ShowReadingTime {
+		entry.ReadingTime = readingtime.EstimateReadingTime(entry.Content, user.DefaultReadingSpeed, user.CJKReadingSpeed)
+	}
 
 	return nil
 }
 
 // ResolveProxyURLForHeadless determines the proxy URL to use when rendering a
-// page via Obscura headless browser. The priority matches the fetcher's
+// page via Moli. The priority matches the fetcher's
 // RequestBuilder logic (request_builder.go):
 //   - feed-level proxy_url (highest)
 //   - application-level HTTP_CLIENT_PROXY (when FetchViaProxy is enabled)

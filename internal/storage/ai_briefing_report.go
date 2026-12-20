@@ -18,13 +18,17 @@ var (
 
 func (s *Storage) BriefingRequestCount(userID int64) (int, error) {
 	var count int
-	err := s.db.QueryRow(`SELECT count(*) FROM ai_briefing_generations WHERE user_id=$1 AND started_at>now()-interval '24 hours'`, userID).Scan(&count)
+	err := s.db.QueryRow(`SELECT count(*) FROM ai_briefing_generations WHERE user_id=$1 AND kind='briefing' AND started_at>now()-interval '24 hours'`, userID).Scan(&count)
 	return count, err
 }
 
 // Reserve actual outbound attempts, including failures and model fallback.
-// The 90-second lease outlives the 30-second provider timeout.
+// User-scoped reservations exclude duplicate work across server processes.
 func (s *Storage) ReserveBriefingGeneration(userID int64, key, model string) (int64, []byte, error) {
+	return s.ReserveAIGeneration(userID, key, model, "briefing", 1, false)
+}
+
+func (s *Storage) ReserveAIGeneration(userID int64, key, model, kind string, sources int, force bool) (int64, []byte, error) {
 	tx, err := s.lockBriefing(userID)
 	if err != nil {
 		return 0, nil, err
@@ -32,10 +36,10 @@ func (s *Storage) ReserveBriefingGeneration(userID int64, key, model string) (in
 	defer tx.Rollback()
 	var id int64
 	var result []byte
-	err = tx.QueryRow(`SELECT id,result FROM ai_briefing_generations WHERE user_id=$1 AND cache_key=$2
-        AND ((result IS NOT NULL AND started_at>now()-interval '7 days')
-        OR (finished_at IS NULL AND started_at>now()-interval '90 seconds'))
-        ORDER BY started_at DESC LIMIT 1`, userID, key).Scan(&id, &result)
+	err = tx.QueryRow(`SELECT id,result FROM ai_briefing_generations WHERE user_id=$1 AND cache_key=$2 AND kind=$3
+        AND ((NOT $4 AND result IS NOT NULL AND started_at>now()-interval '7 days')
+        OR (finished_at IS NULL AND started_at>now()-CASE WHEN kind='briefing' THEN interval '90 seconds' ELSE interval '150 seconds' END))
+        ORDER BY started_at DESC LIMIT 1`, userID, key, kind, force).Scan(&id, &result)
 	if err == nil {
 		if len(result) == 0 {
 			return 0, nil, ErrBriefingBusy
@@ -48,9 +52,9 @@ func (s *Storage) ReserveBriefingGeneration(userID int64, key, model string) (in
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, nil, err
 	}
-	err = tx.QueryRow(`INSERT INTO ai_briefing_generations(user_id,cache_key,model)
-        SELECT $1::bigint,$2,$3 WHERE (SELECT count(*) FROM ai_briefing_generations
-            WHERE user_id=$1 AND started_at>now()-interval '24 hours')<$4 RETURNING id`, userID, key, model, BriefingRequestLimit).Scan(&id)
+	err = tx.QueryRow(`INSERT INTO ai_briefing_generations(user_id,cache_key,model,kind,sources)
+        SELECT $1::bigint,$2,$3,$5,$6 WHERE $5 <> 'briefing' OR (SELECT count(*) FROM ai_briefing_generations
+            WHERE user_id=$1 AND kind='briefing' AND started_at>now()-interval '24 hours')<$4 RETURNING id`, userID, key, model, BriefingRequestLimit, kind, sources).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil, ErrBriefingLimit
 	}
@@ -67,11 +71,15 @@ func (s *Storage) FinishBriefingGeneration(userID, id int64, result []byte, toke
 }
 
 type BriefingReport struct {
-	UndoID                                                                        int64
-	Last                                                                          time.Time
-	Completed, AverageSeconds, Requests, Failures, CacheHits, Tokens, Used, Limit int
-	Samples, SelectedOpens, BaselineOpens, Overlap                                int
-	Folded, Corrections, Picks, PickOpens                                         int
+	AnalysisCalls, AnalysisFailures, AnalysisTokens, AnalysisHits, AnalyzedSources, LocalExcerpts int
+	OtherCalls, OtherFailures, OtherTokens, OtherHits                                             int
+	HasTokenEstimate                                                                              bool
+	SavedCalls, EstimatedTokensSaved                                                              int
+	UndoID                                                                                        int64
+	Last                                                                                          time.Time
+	Completed, AverageSeconds, Requests, Failures, CacheHits, Tokens, Used, Limit                 int
+	Samples, SelectedOpens, BaselineOpens, Overlap                                                int
+	Folded, Corrections, Picks, PickOpens                                                         int
 }
 
 // Compare both shortlists over the same 24-hour window. Start one shadow
@@ -102,10 +110,39 @@ func (s *Storage) BriefingReport(userID int64) (BriefingReport, error) {
 	}
 	err = s.db.QueryRow(`SELECT count(*),count(*) FILTER (WHERE finished_at IS NOT NULL AND result IS NULL),
         COALESCE(sum(hits),0),COALESCE(sum(tokens),0),count(*) FILTER(WHERE started_at>now()-interval '24 hours')
-        FROM ai_briefing_generations WHERE user_id=$1 AND started_at>now()-interval '14 days'`, userID).
+        FROM ai_briefing_generations WHERE user_id=$1 AND kind='briefing' AND started_at>now()-interval '14 days'`, userID).
 		Scan(&report.Requests, &report.Failures, &report.CacheHits, &report.Tokens, &report.Used)
 	if err != nil {
 		return report, err
+	}
+	// Compare with one request per analyzed source. Include failed attempts
+	// in the cost. Estimate token savings only from reported single-item usage.
+	var meanSingle float64
+	var unreported int
+	err = s.db.QueryRow(`SELECT
+		count(*) FILTER(WHERE kind IN ('article','batch','event')),
+		count(*) FILTER(WHERE kind IN ('article','batch','event') AND finished_at IS NOT NULL AND result IS NULL),
+		COALESCE(sum(tokens) FILTER(WHERE kind IN ('article','batch','event')),0),
+		COALESCE(sum(hits) FILTER(WHERE kind IN ('article','batch','event')),0),
+		COALESCE(sum(sources::bigint*(1+hits)) FILTER(WHERE kind IN ('article','batch','event') AND result IS NOT NULL),0),
+		COALESCE(avg(tokens) FILTER(WHERE kind='article' AND result IS NOT NULL AND tokens>0),0),
+		count(*) FILTER(WHERE kind IN ('article','batch','event') AND (finished_at IS NULL OR tokens=0)),
+		count(*) FILTER(WHERE kind IN ('profile','page')),
+		count(*) FILTER(WHERE kind IN ('profile','page') AND finished_at IS NOT NULL AND result IS NULL),
+		COALESCE(sum(tokens) FILTER(WHERE kind IN ('profile','page')),0),
+		COALESCE(sum(hits) FILTER(WHERE kind IN ('profile','page')),0),
+		(SELECT count(*) FROM entry_ai_analysis WHERE user_id=$1 AND analyzed_at>now()-interval '14 days' AND analysis->>'excerpt'='true')
+		FROM ai_briefing_generations WHERE user_id=$1 AND started_at>now()-interval '14 days'`, userID).
+		Scan(&report.AnalysisCalls, &report.AnalysisFailures, &report.AnalysisTokens, &report.AnalysisHits,
+			&report.AnalyzedSources, &meanSingle, &unreported, &report.OtherCalls, &report.OtherFailures, &report.OtherTokens, &report.OtherHits, &report.LocalExcerpts)
+	if err != nil {
+		return report, err
+	}
+	total := report.AnalyzedSources + report.LocalExcerpts
+	report.SavedCalls = total - report.AnalysisCalls
+	if meanSingle > 0 && unreported == 0 {
+		report.HasTokenEstimate = true
+		report.EstimatedTokensSaved = int(meanSingle*float64(total)) - report.AnalysisTokens
 	}
 	err = s.db.QueryRow(`WITH comparisons AS (
         SELECT r.id, x.article, x.article=ANY(r.selected_ids) AS chosen, x.article=ANY(r.baseline_ids) AS baseline,
@@ -126,4 +163,9 @@ func (s *Storage) BriefingReport(userID int64) (BriefingReport, error) {
         FROM entry_ai_analysis a WHERE a.user_id=$1 AND a.analyzed_at>now()-interval '14 days'`, userID).
 		Scan(&report.Folded, &report.Corrections)
 	return report, err
+}
+
+func (s *Storage) PruneAIGenerations(userID int64) error {
+	_, err := s.db.Exec(`DELETE FROM ai_briefing_generations WHERE user_id=$1 AND started_at<now()-interval '31 days'`, userID)
+	return err
 }

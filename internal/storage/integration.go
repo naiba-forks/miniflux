@@ -5,6 +5,7 @@ package storage // import "miniflux.app/v2/internal/storage"
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -240,7 +241,7 @@ func (s *Storage) Integration(userID int64) (*model.Integration, error) {
 			ai_enabled,
 			ai_provider_url,
 			ai_api_key,
-			ai_model,
+			ai_models,
 			gotify_enabled,
 			gotify_url,
 			gotify_token,
@@ -251,6 +252,7 @@ func (s *Storage) Integration(userID int64) (*model.Integration, error) {
 			user_id=$1
 	`
 	var integration model.Integration
+	var models []byte
 	err := s.db.QueryRow(query, userID).Scan(
 		&integration.UserID,
 		&integration.PinboardEnabled,
@@ -377,7 +379,7 @@ func (s *Storage) Integration(userID int64) (*model.Integration, error) {
 		&integration.AIEnabled,
 		&integration.AIProviderURL,
 		&integration.AIAPIKey,
-		&integration.AIModel,
+		&models,
 		&integration.GotifyEnabled,
 		&integration.GotifyURL,
 		&integration.GotifyToken,
@@ -389,6 +391,9 @@ func (s *Storage) Integration(userID int64) (*model.Integration, error) {
 	case err != nil:
 		return &integration, fmt.Errorf(`store: unable to fetch integration row: %v`, err)
 	default:
+		if err := json.Unmarshal(models, &integration.AIModels); err != nil {
+			return nil, fmt.Errorf("store: invalid AI models: %w", err)
+		}
 		return &integration, nil
 	}
 }
@@ -523,7 +528,7 @@ func (s *Storage) UpdateIntegration(integration *model.Integration) error {
 			ai_enabled=$122,
 			ai_provider_url=$123,
 			ai_api_key=$124,
-			ai_model=$125,
+			ai_models=$125,
 			gotify_enabled=$126,
 			gotify_url=$127,
 			gotify_token=$128,
@@ -531,7 +536,15 @@ func (s *Storage) UpdateIntegration(integration *model.Integration) error {
 		WHERE
 			user_id=$130
 	`
-	_, err := s.db.Exec(
+	models := integration.AIModels
+	if models == nil {
+		models = []model.AIModel{}
+	}
+	encoded, err := json.Marshal(models)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
 		query,
 		integration.PinboardEnabled,
 		integration.PinboardToken,
@@ -657,7 +670,7 @@ func (s *Storage) UpdateIntegration(integration *model.Integration) error {
 		integration.AIEnabled,
 		integration.AIProviderURL,
 		integration.AIAPIKey,
-		integration.AIModel,
+		string(encoded),
 		integration.GotifyEnabled,
 		integration.GotifyURL,
 		integration.GotifyToken,

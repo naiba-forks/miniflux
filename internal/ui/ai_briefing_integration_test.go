@@ -44,8 +44,22 @@ func TestBriefingSnapshotAndUndo(t *testing.T) {
 	if !strings.Contains(digest, "data-briefing-compare") || !strings.Contains(c.get("/unread"), "data-ai-track-opens") {
 		t.Fatal("reader or tracking not enabled")
 	}
+	if strings.Contains(digest, "ai-generate-page-summary") || strings.Contains(digest, "ai-page-summary-url") || !regexp.MustCompile(`href="/ai-briefing"\s+data-page="ai-digest"`).MatchString(digest) {
+		t.Fatal("expected a single reading entry point and no page generation")
+	}
+	before, err := f.Store.BriefingReport(f.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	page := c.get("/ai-briefing?minutes=3")
-	for _, part := range []string{`data-minutes="3"`, "Normal one", "Story A copy", "VPS Tokyo offer", "data-summarize=", `data-briefing-action="complete"`} {
+	afterLoad, err := f.Store.BriefingReport(f.User.ID)
+	if err != nil || before.AnalysisCalls == 0 || before.AnalysisCalls != afterLoad.AnalysisCalls || before.AnalysisHits != afterLoad.AnalysisHits || afterLoad.Used != 0 || afterLoad.Requests != 0 {
+		t.Fatalf("opening a brief must be local: before %+v after %+v err %v", before, afterLoad, err)
+	}
+	if strings.Count(page, "data-summarize=") != 1 || strings.Count(page, `class="briefing-citation"`) != 2 {
+		t.Fatal("expected one synthesis action and two event sources")
+	}
+	for _, part := range []string{`data-minutes="3"`, "Normal one", "Story A copy", "VPS Tokyo offer", "data-summarize=", "data-read-briefing", "Two reports confirm a rate increase", "Article and event analysis", `href="/ai-digest"`, `href="/ai-folded"`, `href="/unread"`, `data-briefing-action="complete"`} {
 		if !strings.Contains(page, part) {
 			t.Errorf("missing %q", part)
 		}
@@ -135,8 +149,9 @@ func TestBriefingProviderCacheAndIsolation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var req struct {
-			Model    string
-			Messages []struct{ Content string }
+			Model     string
+			MaxTokens int `json:"max_tokens"`
+			Messages  []struct{ Content string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 2 || !strings.Contains(req.Messages[1].Content, "Summary of Normal one") {
 			t.Error("model did not receive the expected summaries")
@@ -144,8 +159,10 @@ func TestBriefingProviderCacheAndIsolation(t *testing.T) {
 			return
 		}
 		n := 1
-		if req.Model == "invalid" {
+		if req.Model == "invalid" && req.MaxTokens == 800 {
 			n = 99
+		} else if req.Model != "valid" || req.MaxTokens != 400 {
+			t.Errorf("unexpected deployment or limit: %s %d", req.Model, req.MaxTokens)
 		}
 		content, _ := json.Marshal(fmt.Sprintf(`{"points":[{"text":"Sourced finding","sources":[%d]}]}`, n))
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%s}}],"usage":{"total_tokens":12}}`, content)
@@ -156,7 +173,7 @@ func TestBriefingProviderCacheAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.AIProviderURL = server.URL
-	cfg.AIModel = "invalid,valid"
+	cfg.AIModels = []model.AIModel{{Name: "insufficient", ContextWindow: 32}, {Name: "invalid"}, {Name: "valid", MaxOutputTokens: 400}}
 	if err = f.Store.UpdateIntegration(cfg); err != nil {
 		t.Fatal(err)
 	}

@@ -181,20 +181,24 @@ func configuredKeysInLines(lines []string) map[string]struct{} {
 	return configuredKeys
 }
 
+// Preserve the rendering switches on upgrade. Old binaries speak a different
+// protocol, so never reuse a legacy browser path or its command-line options.
 func shouldSkipDeprecatedConfigKey(key string, configuredKeys map[string]struct{}) bool {
 	switch key {
-	case "LIGHTPANDA_BINARY_PATH":
-		if _, exists := configuredKeys["OBSCURA_BINARY_PATH"]; exists {
-			slog.Warn("Configuration option LIGHTPANDA_BINARY_PATH is deprecated and ignored because OBSCURA_BINARY_PATH is also configured")
-			return true
-		}
 	case "LIGHTPANDA_ENABLED":
-		if _, exists := configuredKeys["OBSCURA_ENABLED"]; exists {
-			slog.Warn("Configuration option LIGHTPANDA_ENABLED is deprecated and ignored because OBSCURA_ENABLED is also configured")
+		if _, ok := configuredKeys["OBSCURA_ENABLED"]; ok {
 			return true
 		}
+		fallthrough
+	case "OBSCURA_ENABLED":
+		_, ok := configuredKeys["MOLI_ENABLED"]
+		return ok
+	case "OBSCURA_ALLOW_PRIVATE_NETWORKS":
+		_, ok := configuredKeys["MOLI_ALLOW_PRIVATE_NETWORKS"]
+		return ok
+	default:
+		return false
 	}
-	return false
 }
 
 func (cp *configParser) parseLine(key, value string) error {
@@ -280,12 +284,12 @@ func (cp *configParser) parseLine(key, value string) error {
 
 func normalizeDeprecatedConfigKey(key string) string {
 	switch key {
-	case "LIGHTPANDA_BINARY_PATH":
-		slog.Warn("Configuration option LIGHTPANDA_BINARY_PATH is deprecated; use OBSCURA_BINARY_PATH instead")
-		return "OBSCURA_BINARY_PATH"
-	case "LIGHTPANDA_ENABLED":
-		slog.Warn("Configuration option LIGHTPANDA_ENABLED is deprecated; use OBSCURA_ENABLED instead")
-		return "OBSCURA_ENABLED"
+	case "LIGHTPANDA_ENABLED", "OBSCURA_ENABLED":
+		slog.Warn("Deprecated rendering option, use MOLI_ENABLED", slog.String("option", key))
+		return "MOLI_ENABLED"
+	case "OBSCURA_ALLOW_PRIVATE_NETWORKS":
+		slog.Warn("Deprecated rendering option, use MOLI_ALLOW_PRIVATE_NETWORKS", slog.String("option", key))
+		return "MOLI_ALLOW_PRIVATE_NETWORKS"
 	default:
 		return key
 	}

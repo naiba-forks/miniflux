@@ -115,6 +115,11 @@ func BuildFeatures(input FeatureInput) []float64 {
 		set(name, 1)
 	}
 
+	if a.Excerpt {
+		// No model judged this article. A missing rating is not a zero.
+		keepFeatures(x, "bias")
+	}
+
 	// Sample counts already control shrinkage. As independent features they
 	// rewarded high-volume feeds regardless of reader preference.
 	neighborRate := (input.Neighbors.WeightedRejects + neighborPriorStrength*global) / (input.Neighbors.WeightedTotal + neighborPriorStrength)

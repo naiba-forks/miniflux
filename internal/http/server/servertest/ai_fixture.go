@@ -86,9 +86,39 @@ func newFakeLLM(t *testing.T) *httptest.Server {
 			return
 		}
 		title := strings.SplitN(request.Messages[1].Content, "\n", 2)[0]
-		content, _ := json.Marshal(fakeLLMAnalysis(title, promptWatchIDs(request.Messages[0].Content)))
+		watches := promptWatchIDs(request.Messages[0].Content)
+		answer := fakeLLMAnalysis(title, watches)
+		var batch struct {
+			Sources []struct {
+				Number int
+				Title  string
+			}
+			Previous string
+		}
+		if json.Unmarshal([]byte(request.Messages[1].Content), &batch) == nil && len(batch.Sources) > 0 {
+			var articles []map[string]any
+			for _, source := range batch.Sources {
+				var analysis map[string]any
+				if json.Unmarshal([]byte(fakeLLMAnalysis(source.Title, watches)), &analysis) != nil {
+					continue
+				}
+				analysis["source"] = source.Number
+				articles = append(articles, analysis)
+			}
+			response := map[string]any{"articles": articles}
+			if strings.Contains(request.Messages[0].Content, "Add an event object") {
+				if batch.Previous != "" {
+					response["event"] = map[string]any{"text": "Rates changed since the previous report", "sources": []int{1}}
+				} else if len(batch.Sources) > 1 {
+					response["event"] = map[string]any{"text": "Two reports confirm a rate increase", "sources": []int{1, 2}}
+				}
+			}
+			encoded, _ := json.Marshal(response)
+			answer = string(encoded)
+		}
+		content, _ := json.Marshal(answer)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%s}}]}`, content)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%s}}],"usage":{"total_tokens":120}}`, content)
 	}))
 	t.Cleanup(server.Close)
 	return server
@@ -213,7 +243,7 @@ func NewAIFixture(t *testing.T) *AIFixture {
 		t.Fatal(err)
 	}
 	userIntegrations.AIEnabled, userIntegrations.AIProviderURL = true, llm.URL
-	userIntegrations.AIAPIKey, userIntegrations.AIModel = "test-key", "test-model"
+	userIntegrations.AIAPIKey, userIntegrations.AIModels = "test-key", []model.AIModel{{Name: "test-model"}}
 	userIntegrations.GotifyEnabled, userIntegrations.GotifyURL, userIntegrations.GotifyToken = true, gotify.URL, "token"
 	if err := store.UpdateIntegration(userIntegrations); err != nil {
 		t.Fatal(err)

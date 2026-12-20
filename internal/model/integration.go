@@ -3,6 +3,15 @@
 
 package model // import "miniflux.app/v2/internal/model"
 
+// AIModel is one deployment in priority order. Zero means the provider
+// did not advertise this limit and the user did not supply it.
+type AIModel struct {
+	Name            string `json:"name"`
+	ContextWindow   int    `json:"context_window,omitempty"`
+	MaxInputTokens  int    `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
+}
+
 // Integration represents user integration settings.
 type Integration struct {
 	UserID                           int64
@@ -130,9 +139,14 @@ type Integration struct {
 	AIEnabled                        bool
 	AIProviderURL                    string
 	AIAPIKey                         string
-	AIModel                          string
+	AIModels                         []AIModel
 	GotifyEnabled                    bool
 	GotifyURL                        string
 	GotifyToken                      string
 	GotifyPriority                   int
+}
+
+// AIConfigured reports whether the user's chat provider is ready to use.
+func (i *Integration) AIConfigured() bool {
+	return i != nil && i.AIEnabled && i.AIProviderURL != "" && i.AIAPIKey != "" && len(i.AIModels) > 0
 }

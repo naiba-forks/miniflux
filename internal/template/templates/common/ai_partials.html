@@ -11,7 +11,7 @@
         {{ end }}
     </ul>
     {{ end }}
-    <p class="item-ai-summary">{{ .Analysis.Summary }}</p>
+    <p class="item-ai-summary">{{ if .Analysis.Excerpt }}<strong>{{ t "briefing.excerpt" }}</strong> · {{ end }}{{ .Analysis.Summary }}</p>
     {{ if .Analysis.KeyPoints }}
     <ul class="item-ai-key-points">
         {{ range .Analysis.KeyPoints }}<li>{{ . }}</li>{{ end }}

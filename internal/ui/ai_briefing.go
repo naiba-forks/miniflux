@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"miniflux.app/v2/internal/http/request"
 	"miniflux.app/v2/internal/http/response"
@@ -50,7 +51,8 @@ func (h *handler) showBriefing(w http.ResponseWriter, r *http.Request) {
 	}
 	v := view.New(h.tpl, r)
 	v.Set("user", user).Set("menu", "ai-digest").Set("briefing", briefing).Set("roundID", id).Set("report", report)
-	v.Set("sourceLimit", ai.MaxBriefingSources)
+	v.Set("highlightIDs", briefing.HighlightIDs(ai.MaxBriefingSources))
+	v.Set("health", integration.EvaluateAIHealth(h.store, userID, time.Now()))
 	v.Set("countUnread", nav.CountUnread).Set("countErrorFeeds", nav.CountErrorFeeds)
 	v.Set("showAIDigest", nav.ShowAIDigest).Set("countAIDigest", nav.CountAIDigest)
 	v.HTML(w, r, "ai_briefing")

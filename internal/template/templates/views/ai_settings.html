@@ -25,9 +25,40 @@
         <input type="url" name="ai_provider_url" id="form-ai-provider-url" value="{{ .provider.AIProviderURL }}" placeholder="https://api.openai.com/v1" spellcheck="false">
         <label for="form-ai-api-key">{{ t "form.integration.ai_api_key" }}</label>
         <input type="password" name="ai_api_key" id="form-ai-api-key" value="" placeholder="{{ if .provider.AIAPIKey }}{{ t "page.ai_settings.secret_kept" }}{{ end }}" spellcheck="false" autocomplete="new-password">
-        <label for="form-ai-model">{{ t "form.integration.ai_model" }}</label>
-        <input type="text" name="ai_model" id="form-ai-model" value="{{ .provider.AIModel }}" placeholder="gpt-4o-mini, gpt-4.1-mini" spellcheck="false">
         <p class="form-help">{{ t "form.integration.ai_model_help" }}</p>
+        <div id="ai-models">
+            {{ range .models }}
+            <div class="ai-model-row">
+                <label class="ai-model-name">
+                    <span class="ai-primary-model">{{ t "form.integration.ai_primary_model" }}</span>
+                    <span class="ai-fallback-model">{{ t "form.integration.ai_fallback_model" }}</span>
+                    <input type="text" name="ai_model" value="{{ .Name }}" spellcheck="false" pattern="[^,，]+">
+                </label>
+                <div class="ai-model-actions">
+                    <button type="button" class="button" data-move-model aria-label="{{ t "form.integration.ai_model_up" }}" title="{{ t "form.integration.ai_model_up" }}">↑</button>
+                    <button type="button" class="button" data-remove-model>{{ t "action.remove" }}</button>
+                </div>
+                <div class="ai-model-limits">
+                    <label>{{ t "form.integration.ai_context_window" }}
+                        <input type="number" name="ai_context_window" min="1" max="2147483647" inputmode="numeric" value="{{ if .ContextWindow }}{{ .ContextWindow }}{{ end }}">
+                    </label>
+                    <label>{{ t "form.integration.ai_max_input_tokens" }}
+                        <input type="number" name="ai_max_input_tokens" min="1" max="2147483647" inputmode="numeric" value="{{ if .MaxInputTokens }}{{ .MaxInputTokens }}{{ end }}">
+                    </label>
+                    <label>{{ t "form.integration.ai_max_output_tokens" }}
+                        <input type="number" name="ai_max_output_tokens" min="1" max="2147483647" inputmode="numeric" value="{{ if .MaxOutputTokens }}{{ .MaxOutputTokens }}{{ end }}">
+                    </label>
+                </div>
+            </div>
+            {{ end }}
+        </div>
+        <div class="buttons">
+            <button type="button" class="button" id="ai-add-model">{{ t "form.integration.ai_add_model" }}</button>
+            <button type="button" class="button" id="ai-read-limits" data-url="{{ routePath "/ai-settings/model-limits" }}"
+                data-label-loading="{{ t "form.integration.ai_test_connection_loading" }}"
+                data-label-success="{{ t "form.integration.ai_limits_loaded" }}"
+                data-label-empty="{{ t "form.integration.ai_limits_empty" }}">{{ t "form.integration.ai_read_limits" }}</button>
+        </div>
         <div class="buttons">
             <button type="submit" class="button button-primary" data-label-loading="{{ t "form.submit.saving" }}">{{ t "action.update" }}</button>
             <button type="button" class="button" id="ai-test-connection"

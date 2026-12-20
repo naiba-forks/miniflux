@@ -165,9 +165,13 @@ func rescoreUnfrozenEntries(store *storage.Storage, userID int64, settings *mode
 			continue
 		}
 		input, _ := stats.FeatureInputFor(entryFactsFromRow(row))
-		decision := airanking.Decide(m, airanking.DecisionInput{
+		ranker, features := m, airanking.BuildFeatures(input)
+		if row.Analysis.Excerpt && m.PreAnalysis != nil {
+			ranker, features = m.PreAnalysis, airanking.PreAnalysisFeatures(features)
+		}
+		decision := airanking.Decide(ranker, airanking.DecisionInput{
 			EntryID:            id,
-			Features:           airanking.BuildFeatures(input),
+			Features:           features,
 			Quality:            row.Analysis.QualityScore(),
 			FoldThreshold:      settings.FoldThreshold,
 			ExplorationAllowed: explorationsLeft > 0,

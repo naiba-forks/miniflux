@@ -21,26 +21,24 @@ LABEL org.opencontainers.image.source=https://github.com/naiba-forks/miniflux
 
 EXPOSE 8080
 ENV LISTEN_ADDR=0.0.0.0:8080
-# TARGETARCH is provided by Docker buildx (amd64/arm64). Miniflux only needs
-# HTML/JS execution, so use Obscura's smaller no-render build with the full
-# stealth feature compiled in.
 ARG TARGETARCH
-ARG OBSCURA_VERSION=v0.2.9
+ARG MOLI_VERSION=v1.1.32
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata tini nodejs curl \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata tini nodejs curl libfontconfig1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
-    && ARCH=$(echo "${TARGETARCH}" | sed 's/amd64/x86_64/;s/arm64/aarch64/') \
-    && case "${ARCH}" in \
-         x86_64) OBSCURA_SHA256=1183953f5858e351ac9236df6cfa9bffd45948a9238949994d4d5c3a242ab6da ;; \
-         aarch64) OBSCURA_SHA256=d3b1528168a499b4899c2e1b3e90d9fcffb6bae02c6e82c113f9156e6b9a2809 ;; \
+    && case "${TARGETARCH}" in \
+         amd64) ARCH=x86_64; MOLI_SHA256=9f9327ad9214b6846e7a038a7411fbc9a3691388a8c177ae70e15677c19d556e ;; \
+         arm64) ARCH=aarch64; MOLI_SHA256=cb0a51db7e1e3e3b44fd6038781bc7aca2e4467489cbe962c4621fb71cc3a2b3 ;; \
          *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
        esac \
-    && curl -fsSL -o /tmp/obscura.tar.gz \
-       "https://github.com/h4ckf0r0day/obscura/releases/download/${OBSCURA_VERSION}/obscura-${ARCH}-linux-no-render-stealth.tar.gz" \
-    && echo "${OBSCURA_SHA256}  /tmp/obscura.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/obscura.tar.gz -C /usr/bin obscura obscura-worker \
-    && rm /tmp/obscura.tar.gz \
-    && chmod +x /usr/bin/obscura /usr/bin/obscura-worker
+    && curl -fsSL -o /tmp/moli.tar.gz \
+       "https://github.com/lexmount/moli/releases/download/${MOLI_VERSION}/moli-${ARCH}-unknown-linux-gnu.tar.gz" \
+    && echo "${MOLI_SHA256}  /tmp/moli.tar.gz" | sha256sum -c - \
+    && mkdir -p /usr/share/doc/moli \
+    && tar -xzf /tmp/moli.tar.gz -C /usr/share/doc/moli --strip-components=1 \
+    && mv /usr/share/doc/moli/moli /usr/bin/moli \
+    && rm /tmp/moli.tar.gz \
+    && /usr/bin/moli --version
 COPY --from=build /go/src/app/miniflux /usr/bin/miniflux
 COPY --from=defuddle /defuddle/dist /usr/share/miniflux/defuddle/dist
 COPY --from=defuddle /defuddle/node_modules /usr/share/miniflux/defuddle/node_modules

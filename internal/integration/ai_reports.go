@@ -127,7 +127,7 @@ func activeLearnedProfile(settings *model.AISettings, now time.Time) string {
 }
 
 func RefreshAIInterestProfileIfDue(store *storage.Storage, user *model.User, userIntegrations *model.Integration, now time.Time) error {
-	if !aiIntegrationComplete(userIntegrations) {
+	if !userIntegrations.AIConfigured() {
 		return nil
 	}
 	settings, err := store.AISettings(user.ID)
@@ -226,7 +226,7 @@ func enoughProfileLabels(labels []airanking.Label, last *time.Time, minimum int)
 
 // Manual regeneration bypasses the weekly minimum, never the explicit-only rule.
 func GenerateAIInterestProfile(store *storage.Storage, user *model.User, userIntegrations *model.Integration, settings *model.AISettings, now time.Time, force bool) (string, error) {
-	if !aiIntegrationComplete(userIntegrations) {
+	if !userIntegrations.AIConfigured() {
 		return "", fmt.Errorf("AI integration is disabled or incomplete")
 	}
 	minimumLabels := aiProfileMinLabels
@@ -243,7 +243,7 @@ func GenerateAIInterestProfile(store *storage.Storage, user *model.User, userInt
 		}
 		return "", nil
 	}
-	client := ai.NewClient(userIntegrations.AIProviderURL, userIntegrations.AIAPIKey, userIntegrations.AIModel)
+	client := ai.NewReaderClient(store, userIntegrations, force)
 	lines, err := client.GenerateInterestProfileAdditions(digest, settings.InterestProfile, user.Language)
 	if err != nil {
 		return "", err

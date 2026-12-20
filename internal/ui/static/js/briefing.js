@@ -38,21 +38,54 @@ function initializeBriefing() {
         return response.json();
     }
 
+    const listen = root.querySelector("[data-read-briefing]");
+    if (listen && window.speechSynthesis && window.SpeechSynthesisUtterance) {
+        listen.hidden = false;
+        const label = listen.textContent;
+        let reading = null;
+        function stop() {
+            reading = null;
+            window.speechSynthesis.cancel();
+            listen.textContent = label;
+        }
+        listen.addEventListener("click", () => {
+            if (reading) return stop();
+            const points = root.querySelectorAll(".briefing-points [data-readable]");
+            const highlights = points.length ? points : root.querySelectorAll(".briefing-highlight [data-readable]");
+            const text = Array.from(highlights, item => item.textContent.trim()).join("\n");
+            if (!text) return;
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = (document.body.dataset.userLanguage || "en_US").replace("_", "-");
+            utterance.onend = utterance.onerror = () => {
+                if (reading === utterance) {
+                    reading = null;
+                    listen.textContent = label;
+                }
+            };
+            reading = utterance;
+            listen.textContent = listen.dataset.labelStop;
+            window.speechSynthesis.speak(utterance);
+        });
+        window.addEventListener("pagehide", stop);
+    }
+
     async function summarize(button) {
-        const group = button.closest(".briefing-article, .briefing-topic");
-        const rows = group.matches(".briefing-article") ? [group] :
-            [...group.querySelectorAll("[data-briefing-id]")].filter(row => !row.parentElement.closest(".briefing-article")).slice(0, Number(button.dataset.summarize));
-        const output = group.querySelector(".briefing-points");
+        const ids = button.dataset.summarize.trim().split(" ").map(Number);
+        const rows = ids.map(id => root.querySelector('[data-briefing-id="' + id + '"]'));
+        const output = root.querySelector(".briefing-points");
         const progress = document.createElement("p");
         progress.textContent = root.dataset.generation;
         output.append(progress);
         try {
-            const result = await post({ action: "summarize", entry_ids: rows.map(row => Number(row.dataset.briefingId)) });
+            const result = await post({ action: "summarize", entry_ids: ids });
             const points = document.createDocumentFragment();
             for (const point of result.points) {
                 const paragraph = document.createElement("p");
                 paragraph.dir = "auto";
-                paragraph.textContent = point.text;
+                const finding = document.createElement("span");
+                finding.dataset.readable = "";
+                finding.textContent = point.text;
+                paragraph.append(finding);
                 for (const n of point.sources) {
                     const title = rows[n - 1].querySelector(".briefing-title");
                     const citation = title.cloneNode(false);

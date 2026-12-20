@@ -1507,7 +1507,7 @@ var migrations = [...]func(tx *sql.Tx) error{
 		if err != nil {
 			return err
 		}
-		// Enable Obscura JS rendering for this feed (requires system-level OBSCURA_ENABLED).
+		// Enable JavaScript rendering for this feed when the server supports it.
 		_, err = tx.Exec(`ALTER TABLE feeds ADD COLUMN use_js_render bool NOT NULL DEFAULT false`)
 		return err
 	},
@@ -2027,6 +2027,31 @@ var migrations = [...]func(tx *sql.Tx) error{
 				hits int NOT NULL DEFAULT 0
 			);
 			CREATE INDEX ai_briefing_cache ON ai_briefing_generations(user_id,started_at DESC);
+		`)
+		return err
+	},
+	func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			ALTER TABLE integrations ADD COLUMN ai_models jsonb NOT NULL DEFAULT '[]'
+				CHECK (jsonb_typeof(ai_models) = 'array');
+			UPDATE integrations SET ai_models = COALESCE((
+				SELECT jsonb_agg(jsonb_build_object('name', name) ORDER BY priority)
+				FROM (
+					SELECT btrim(value, E' \n\r\t') AS name, min(position) AS priority
+					FROM unnest(string_to_array(ai_model, ',')) WITH ORDINALITY AS models(value, position)
+					GROUP BY 1
+				) deployments WHERE name <> ''
+			), '[]'::jsonb) WHERE ai_model <> '';
+			ALTER TABLE integrations DROP COLUMN ai_model;
+		`)
+		return err
+	},
+	func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			ALTER TABLE ai_briefing_generations
+				ADD COLUMN kind text NOT NULL DEFAULT 'briefing',
+				ADD COLUMN sources integer NOT NULL DEFAULT 1 CHECK (sources > 0);
+			CREATE INDEX ai_generation_lookup ON ai_briefing_generations(user_id,kind,cache_key,started_at DESC);
 		`)
 		return err
 	},

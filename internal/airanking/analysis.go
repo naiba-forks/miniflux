@@ -38,8 +38,18 @@ var validContentTypes = map[string]bool{
 	ContentTypePromotion: true, ContentTypeQuestion: true, ContentTypeOther: true,
 }
 
-// Analysis is the structured output of the LLM for one article.
+// EventUpdate keeps references assigned by the server. Only show the
+// finding while its supporting entries are still visible together.
+type EventUpdate struct {
+	Text       string  `json:"text"`
+	SourceIDs  []int64 `json:"source_ids"`
+	PreviousID int64   `json:"previous_id,omitempty"`
+}
+
+// Analysis holds a model result or an explicitly marked local excerpt.
 type Analysis struct {
+	Excerpt          bool         `json:"excerpt,omitempty"`
+	Event            *EventUpdate `json:"event,omitempty"`
 	Summary          string       `json:"summary"`
 	KeyPoints        []string     `json:"key_points"`
 	ContentType      string       `json:"content_type"`
@@ -108,6 +118,9 @@ func (a *Analysis) KeepWatchMatches(known map[int64]bool) {
 
 // QualityScore returns a value in [0,1] built from the quality judgments.
 func (a *Analysis) QualityScore() float64 {
+	if a.Excerpt {
+		return 0.5
+	}
 	return float64(a.InfoDensity+a.Originality+a.WritingQuality) / float64(3*maxOrdinal)
 }
 

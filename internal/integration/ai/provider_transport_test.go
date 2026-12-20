@@ -47,11 +47,11 @@ func TestChatRequestsReuseOneProviderConnection(t *testing.T) {
 	server, openedConnections := connectionCountingServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		replyWithContent("ok")(w)
 	})
-	client := NewClient(server.URL, "key", "model-a")
+	client := NewClient(server.URL, "key", testDeployments("model-a"))
 
 	const requestCount = 3
 	for range requestCount {
-		content, err := client.chat("system", "user", defaultClientTimeout)
+		content, err := client.GeneratePageSummary("user", "en_US")
 		if err != nil {
 			t.Fatal(err)
 		}

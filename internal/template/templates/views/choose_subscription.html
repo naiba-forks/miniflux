@@ -29,6 +29,9 @@
     {{ if .form.Crawler }}
         <input type="hidden" name="crawler" value="1">
     {{ end }}
+    {{ if .form.UseJSRender }}
+        <input type="hidden" name="use_js_render" value="1">
+    {{ end }}
     {{ if .form.IgnoreEntryUpdates }}
         <input type="hidden" name="ignore_entry_updates" value="1">
     {{ end }}

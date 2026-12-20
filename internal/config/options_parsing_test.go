@@ -932,109 +932,36 @@ func TestMetricsUsernameOptionParsing(t *testing.T) {
 	}
 }
 
-func TestObscuraOptionParsing(t *testing.T) {
-	configParser := NewConfigParser()
-
-	if configParser.options.ObscuraAllowPrivateNetworks() {
-		t.Fatalf("Expected OBSCURA_ALLOW_PRIVATE_NETWORKS to be disabled by default")
+func TestMoliOptionParsing(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		lines            []string
+		enabled, private bool
+		path             string
+	}{
+		{"defaults", nil, false, false, "/usr/bin/moli"},
+		{"custom", []string{"MOLI_ENABLED=on", "MOLI_BINARY_PATH=/opt/moli", "MOLI_ALLOW_PRIVATE_NETWORKS=yes"}, true, true, "/opt/moli"},
+		{"upgrade", []string{"OBSCURA_ENABLED=1", "OBSCURA_BINARY_PATH=/opt/obscura", "OBSCURA_ALLOW_PRIVATE_NETWORKS=1"}, true, true, "/usr/bin/moli"},
+		{"legacy", []string{"LIGHTPANDA_ENABLED=1", "LIGHTPANDA_BINARY_PATH=/opt/lightpanda"}, true, false, "/usr/bin/moli"},
+		{"legacy priority", []string{"OBSCURA_ENABLED=0", "LIGHTPANDA_ENABLED=1"}, false, false, "/usr/bin/moli"},
+		{"explicit first", []string{"MOLI_ENABLED=0", "MOLI_ALLOW_PRIVATE_NETWORKS=0", "OBSCURA_ENABLED=1", "OBSCURA_ALLOW_PRIVATE_NETWORKS=1"}, false, false, "/usr/bin/moli"},
+		{"explicit last", []string{"OBSCURA_ENABLED=1", "LIGHTPANDA_ENABLED=1", "OBSCURA_ALLOW_PRIVATE_NETWORKS=1", "MOLI_ENABLED=0", "MOLI_ALLOW_PRIVATE_NETWORKS=0"}, false, false, "/usr/bin/moli"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parser := NewConfigParser()
+			if err := parser.parseLines(tt.lines); err != nil {
+				t.Fatal(err)
+			}
+			opts := parser.options
+			if opts.MoliEnabled() != tt.enabled || opts.MoliAllowPrivateNetworks() != tt.private || opts.MoliBinaryPath() != tt.path {
+				t.Fatalf("Moli enabled=%v private=%v binary=%q", opts.MoliEnabled(), opts.MoliAllowPrivateNetworks(), opts.MoliBinaryPath())
+			}
+		})
 	}
-
-	if configParser.options.ObscuraBinaryPath() != "/usr/bin/obscura" {
-		t.Fatalf("Expected OBSCURA_BINARY_PATH to be '/usr/bin/obscura' by default")
-	}
-
-	if configParser.options.ObscuraEnabled() {
-		t.Fatalf("Expected OBSCURA_ENABLED to be disabled by default")
-	}
-
-	if !configParser.options.ObscuraStealth() {
-		t.Fatalf("Expected OBSCURA_STEALTH to be enabled by default")
-	}
-
-	if err := configParser.parseLines([]string{
-		"OBSCURA_ALLOW_PRIVATE_NETWORKS=1",
-		"OBSCURA_BINARY_PATH=/opt/obscura",
-		"OBSCURA_ENABLED=1",
-		"OBSCURA_STEALTH=0",
-	}); err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-
-	if !configParser.options.ObscuraAllowPrivateNetworks() {
-		t.Fatalf("Expected OBSCURA_ALLOW_PRIVATE_NETWORKS to be enabled")
-	}
-
-	if configParser.options.ObscuraBinaryPath() != "/opt/obscura" {
-		t.Fatalf("Expected OBSCURA_BINARY_PATH to be '/opt/obscura'")
-	}
-
-	if !configParser.options.ObscuraEnabled() {
-		t.Fatalf("Expected OBSCURA_ENABLED to be enabled")
-	}
-
-	if configParser.options.ObscuraStealth() {
-		t.Fatalf("Expected OBSCURA_STEALTH to be disabled")
-	}
-}
-
-func TestDeprecatedLightpandaOptionAliases(t *testing.T) {
-	configParser := NewConfigParser()
-
-	if err := configParser.parseLines([]string{
-		"LIGHTPANDA_BINARY_PATH=/opt/lightpanda-compatible",
-		"LIGHTPANDA_ENABLED=1",
-	}); err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-
-	if configParser.options.ObscuraBinaryPath() != "/opt/lightpanda-compatible" {
-		t.Fatalf("Expected LIGHTPANDA_BINARY_PATH to configure OBSCURA_BINARY_PATH")
-	}
-
-	if !configParser.options.ObscuraEnabled() {
-		t.Fatalf("Expected LIGHTPANDA_ENABLED to configure OBSCURA_ENABLED")
-	}
-}
-
-func TestObscuraOptionsTakePrecedenceOverDeprecatedAliases(t *testing.T) {
-	configParser := NewConfigParser()
-
-	if err := configParser.parseLines([]string{
-		"LIGHTPANDA_BINARY_PATH=/opt/deprecated",
-		"OBSCURA_BINARY_PATH=/opt/current",
-		"LIGHTPANDA_ENABLED=1",
-		"OBSCURA_ENABLED=0",
-	}); err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-
-	if configParser.options.ObscuraBinaryPath() != "/opt/current" {
-		t.Fatalf("Expected OBSCURA_BINARY_PATH to take precedence over deprecated LIGHTPANDA_BINARY_PATH")
-	}
-
-	if configParser.options.ObscuraEnabled() {
-		t.Fatalf("Expected OBSCURA_ENABLED to take precedence over deprecated LIGHTPANDA_ENABLED")
-	}
-}
-
-func TestObscuraOptionsTakePrecedenceWhenDeprecatedAliasesComeLater(t *testing.T) {
-	configParser := NewConfigParser()
-
-	if err := configParser.parseLines([]string{
-		"OBSCURA_BINARY_PATH=/opt/current",
-		"LIGHTPANDA_BINARY_PATH=/opt/deprecated",
-		"OBSCURA_ENABLED=0",
-		"LIGHTPANDA_ENABLED=1",
-	}); err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-
-	if configParser.options.ObscuraBinaryPath() != "/opt/current" {
-		t.Fatalf("Expected OBSCURA_BINARY_PATH to take precedence when deprecated LIGHTPANDA_BINARY_PATH is parsed later")
-	}
-
-	if configParser.options.ObscuraEnabled() {
-		t.Fatalf("Expected OBSCURA_ENABLED to take precedence when deprecated LIGHTPANDA_ENABLED is parsed later")
+	for _, line := range []string{"MOLI_ENABLED=maybe", "MOLI_ALLOW_PRIVATE_NETWORKS=maybe"} {
+		if err := NewConfigParser().parseLines([]string{line}); err == nil {
+			t.Errorf("accepted %q", line)
+		}
 	}
 }
 

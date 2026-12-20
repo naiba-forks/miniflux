@@ -26,7 +26,7 @@ const (
 // hidden behind a broken pipeline.
 func EvaluateAIHealth(store *storage.Storage, userID int64, now time.Time) model.AIHealth {
 	userIntegrations, err := store.Integration(userID)
-	if err != nil || !aiIntegrationComplete(userIntegrations) {
+	if err != nil || !userIntegrations.AIConfigured() {
 		return model.AIHealth{}
 	}
 	health := model.AIHealth{Configured: true}

@@ -77,6 +77,7 @@ func (h *handler) submitSubscription(w http.ResponseWriter, r *http.Request) {
 			CategoryID:                  subscriptionForm.CategoryID,
 			FeedURL:                     subscriptionForm.URL,
 			Crawler:                     subscriptionForm.Crawler,
+			UseJSRender:                 subscriptionForm.UseJSRender,
 			IgnoreEntryUpdates:          subscriptionForm.IgnoreEntryUpdates,
 			AllowSelfSignedCertificates: subscriptionForm.AllowSelfSignedCertificates,
 			UserAgent:                   subscriptionForm.UserAgent,
@@ -100,7 +101,6 @@ func (h *handler) submitSubscription(w http.ResponseWriter, r *http.Request) {
 			WebScraperDescSelector:      subscriptionForm.WebScraperDescSelector,
 			WebScraperNextPageSelector:  subscriptionForm.WebScraperNextPageSelector,
 			WebScraperMaxItems:          subscriptionForm.WebScraperMaxItems,
-			UseJSRender:                 subscriptionForm.UseJSRender,
 		})
 		if localizedError != nil {
 			v.Set("form", subscriptionForm)
@@ -141,6 +141,7 @@ func (h *handler) submitSubscription(w http.ResponseWriter, r *http.Request) {
 			FeedURL:                     subscriptions[0].URL,
 			AllowSelfSignedCertificates: subscriptionForm.AllowSelfSignedCertificates,
 			Crawler:                     subscriptionForm.Crawler,
+			UseJSRender:                 subscriptionForm.UseJSRender,
 			IgnoreEntryUpdates:          subscriptionForm.IgnoreEntryUpdates,
 			UserAgent:                   subscriptionForm.UserAgent,
 			Cookie:                      subscriptionForm.Cookie,
@@ -170,6 +171,7 @@ func (h *handler) submitSubscription(w http.ResponseWriter, r *http.Request) {
 			CategoryID:                  subscriptionForm.CategoryID,
 			FeedURL:                     subscriptions[0].URL,
 			Crawler:                     subscriptionForm.Crawler,
+			UseJSRender:                 subscriptionForm.UseJSRender,
 			IgnoreEntryUpdates:          subscriptionForm.IgnoreEntryUpdates,
 			AllowSelfSignedCertificates: subscriptionForm.AllowSelfSignedCertificates,
 			UserAgent:                   subscriptionForm.UserAgent,

@@ -605,7 +605,7 @@ func (h *handler) summarizeEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !userIntegrations.AIEnabled || userIntegrations.AIProviderURL == "" || userIntegrations.AIAPIKey == "" || userIntegrations.AIModel == "" {
+	if !userIntegrations.AIConfigured() {
 		response.JSONBadRequest(w, r, errors.New("AI integration is not configured"))
 		return
 	}
@@ -616,7 +616,7 @@ func (h *handler) summarizeEntry(w http.ResponseWriter, r *http.Request) {
 		response.JSONServerError(w, r, err)
 		return
 	}
-	// Already analyzed entries are returned as is to avoid wasting tokens.
+	// Reuse generated summaries and upgrade local excerpts on demand.
 	if err := integration.AnalyzeEntryNow(h.store, userIntegrations, user.Language, entry); err != nil {
 		response.JSONServerError(w, r, err)
 		return
@@ -640,7 +640,7 @@ func (h *handler) backfillAISummaries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !userIntegrations.AIEnabled || userIntegrations.AIProviderURL == "" || userIntegrations.AIAPIKey == "" || userIntegrations.AIModel == "" {
+	if !userIntegrations.AIConfigured() {
 		response.JSONBadRequest(w, r, errors.New("AI integration is not configured"))
 		return
 	}
@@ -672,7 +672,7 @@ func (h *handler) forceBackfillAISummaries(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if !userIntegrations.AIEnabled || userIntegrations.AIProviderURL == "" || userIntegrations.AIAPIKey == "" || userIntegrations.AIModel == "" {
+	if !userIntegrations.AIConfigured() {
 		response.JSONBadRequest(w, r, errors.New("AI integration is not configured"))
 		return
 	}
@@ -721,7 +721,7 @@ func (h *handler) generateAIPageSummary(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if !userIntegrations.AIEnabled || userIntegrations.AIProviderURL == "" || userIntegrations.AIAPIKey == "" || userIntegrations.AIModel == "" {
+	if !userIntegrations.AIConfigured() {
 		response.JSONBadRequest(w, r, errors.New("AI integration is not configured"))
 		return
 	}
@@ -758,11 +758,7 @@ func (h *handler) generateAIPageSummary(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Build a combined input and send to AI for a digest summary.
-	client := ai.NewClient(
-		userIntegrations.AIProviderURL,
-		userIntegrations.AIAPIKey,
-		userIntegrations.AIModel,
-	)
+	client := ai.NewReaderClient(h.store, userIntegrations, false)
 
 	combinedInput := ""
 	for _, part := range summaryParts {

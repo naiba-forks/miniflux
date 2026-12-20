@@ -19,6 +19,7 @@ import (
 	"miniflux.app/v2/internal/http/server"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/storage"
+	"miniflux.app/v2/internal/ui/static"
 	"miniflux.app/v2/internal/worker"
 )
 
@@ -110,6 +111,17 @@ func newServer(databaseURL string) (*Server, error) {
 		return nil, err
 	}
 	config.Opts = opts
+
+	// Match CLI startup so HTML tests exercise the deployed asset URLs.
+	if err := static.GenerateBinaryBundles(); err != nil {
+		return nil, err
+	}
+	if err := static.GenerateStylesheetsBundles(); err != nil {
+		return nil, err
+	}
+	if err := static.GenerateJavascriptBundles(opts.WebAuthn()); err != nil {
+		return nil, err
+	}
 
 	// Keep the server logs out of the test output unless LOG_LEVEL is set.
 	if os.Getenv("LOG_LEVEL") == "" {

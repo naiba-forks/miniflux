@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"miniflux.app/v2/internal/airanking"
+	"miniflux.app/v2/internal/model"
 )
 
 const validAnalysisJSON = `{"reason":"Concrete release notes","summary":"Release 2.0 adds X","key_points":["a"],"content_type":"news","topics":["Go"],"clickbait":0,"info_density":3,"promotional":1,"originality":2,"writing_quality":2,"reject_likelihood":15,"watch_matches":[]}`
@@ -132,7 +133,7 @@ func TestConnectionChecksCompatibleCompletion(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := NewClient(server.URL, "secret", "test-model").TestConnection(); err != nil {
+	if err := NewClient(server.URL, "secret", testDeployments("test-model")).TestConnection(); err != nil {
 		t.Fatalf("unexpected connection test error: %v", err)
 	}
 }
@@ -143,7 +144,7 @@ func TestConnectionReturnsProviderError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := NewClient(server.URL, "bad-secret", "test-model").TestConnection(); err == nil {
+	if err := NewClient(server.URL, "bad-secret", testDeployments("test-model")).TestConnection(); err == nil {
 		t.Fatal("expected a provider error")
 	}
 }
@@ -230,15 +231,12 @@ func replyWithStatus(status int) func(w http.ResponseWriter) {
 	}
 }
 
-func TestParseModelListSplitsCommaSeparatedModels(t *testing.T) {
-	got := ParseModelList(" first-model , ,second-model,third-model ")
-	want := []string{"first-model", "second-model", "third-model"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("ParseModelList() = %q, want %q", got, want)
+func testDeployments(names ...string) []model.AIModel {
+	var models []model.AIModel
+	for _, name := range names {
+		models = append(models, model.AIModel{Name: name})
 	}
-	if got := ParseModelList(" , "); len(got) != 0 {
-		t.Fatalf("ParseModelList() of separators only = %q, want empty", got)
-	}
+	return models
 }
 
 func TestAnalyzeEntryFallsBackWhenModelRequestFails(t *testing.T) {
@@ -247,7 +245,7 @@ func TestAnalyzeEntryFallsBackWhenModelRequestFails(t *testing.T) {
 		"backup-model": replyWithContent(validAnalysisJSON),
 	})
 
-	analysis, modelName, err := NewClient(server.URL, "secret", "busy-model, backup-model").AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
+	analysis, modelName, err := NewClient(server.URL, "secret", testDeployments("busy-model", "backup-model")).AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -268,7 +266,7 @@ func TestAnalyzeEntryFallsBackWhenReplyIsNotAnAnalysis(t *testing.T) {
 		"backup-model": replyWithContent(validAnalysisJSON),
 	})
 
-	_, modelName, err := NewClient(server.URL, "secret", "chatty-model,backup-model").AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
+	_, modelName, err := NewClient(server.URL, "secret", testDeployments("chatty-model", "backup-model")).AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -286,7 +284,7 @@ func TestAnalyzeEntryStopsAtFirstWorkingModel(t *testing.T) {
 		"second-model": replyWithStatus(http.StatusInternalServerError),
 	})
 
-	_, modelName, err := NewClient(server.URL, "secret", "first-model,second-model").AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
+	_, modelName, err := NewClient(server.URL, "secret", testDeployments("first-model", "second-model")).AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
 	if err != nil || modelName != "first-model" {
 		t.Fatalf("AnalyzeEntry() model = %q, err = %v; want first-model without error", modelName, err)
 	}
@@ -301,7 +299,7 @@ func TestAnalyzeEntryReportsEveryModelWhenAllFail(t *testing.T) {
 		"second-model": replyWithStatus(http.StatusServiceUnavailable),
 	})
 
-	_, _, err := NewClient(server.URL, "secret", "first-model,second-model").AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
+	_, _, err := NewClient(server.URL, "secret", testDeployments("first-model", "second-model")).AnalyzeEntry(AnalysisInput{Title: "Release", Content: "Release 2.0"})
 	if err == nil {
 		t.Fatal("expected an error when every model fails")
 	}
@@ -318,7 +316,7 @@ func TestPageSummaryFallsBackToNextModel(t *testing.T) {
 		"backup-model": replyWithContent("Digest of the page."),
 	})
 
-	summary, err := NewClient(server.URL, "secret", "busy-model,backup-model").GeneratePageSummary("[Source: Blog] Release: notes", "en_US")
+	summary, err := NewClient(server.URL, "secret", testDeployments("busy-model", "backup-model")).GeneratePageSummary("[Source: Blog] Release: notes", "en_US")
 	if err != nil || summary != "Digest of the page." {
 		t.Fatalf("GeneratePageSummary() = %q, %v", summary, err)
 	}
@@ -330,7 +328,7 @@ func TestConnectionNamesFailingFallbackModel(t *testing.T) {
 		"broken-model":  replyWithStatus(http.StatusNotFound),
 	})
 
-	err := NewClient(server.URL, "secret", "working-model,broken-model").TestConnection()
+	err := NewClient(server.URL, "secret", testDeployments("working-model", "broken-model")).TestConnection()
 	if err == nil || !strings.HasPrefix(err.Error(), "broken-model: ") {
 		t.Fatalf("TestConnection() error = %v, want an error naming broken-model", err)
 	}
@@ -340,7 +338,7 @@ func TestConnectionNamesFailingFallbackModel(t *testing.T) {
 }
 
 func TestConnectionRejectsEmptyModelList(t *testing.T) {
-	if err := NewClient("http://127.0.0.1:1", "secret", " , ").TestConnection(); err == nil {
+	if err := NewClient("http://127.0.0.1:1", "secret", testDeployments()).TestConnection(); err == nil {
 		t.Fatal("expected an error for an empty model list")
 	}
 }
@@ -352,7 +350,7 @@ func TestInterestProfileAdditionsParsesNewLinesOnly(t *testing.T) {
 		"invalid-profile": replyWithContent("no valid answer"),
 	})
 
-	additions, err := NewClient(server.URL, "secret", "invalid-profile,profile-model").GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
+	additions, err := NewClient(server.URL, "secret", testDeployments("invalid-profile", "profile-model")).GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -361,7 +359,7 @@ func TestInterestProfileAdditionsParsesNewLinesOnly(t *testing.T) {
 		t.Fatalf("additions = %q, want the first four '- ' lines %q", additions, want)
 	}
 
-	none, err := NewClient(server.URL, "secret", "none-model").GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
+	none, err := NewClient(server.URL, "secret", testDeployments("none-model")).GenerateInterestProfileAdditions("feedback", "- Wants security news", "en_US")
 	if err != nil || len(none) != 0 {
 		t.Fatalf("NONE must mean no additions, got %q (%v)", none, err)
 	}

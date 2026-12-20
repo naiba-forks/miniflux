@@ -10,7 +10,7 @@ Before reporting, please check that the issue still happens on the latest versio
 
 For vulnerabilities in **upstream Miniflux** code, use the upstream **[GitHub Security Advisories](https://github.com/miniflux/v2/security/advisories/new)**. Upstream only accepts reports through GitHub Security Advisories.
 
-For vulnerabilities specific to **MinifluxNg fork features** (AI summary, web scraper, Obscura), [report privately via GitHub](https://github.com/naiba-forks/miniflux/security/advisories/new) or email `hi@nai.ba`.
+For vulnerabilities specific to **MinifluxNg fork features** (AI summary, web scraper, Moli integration), [report privately via GitHub](https://github.com/naiba-forks/miniflux/security/advisories/new) or email `hi@nai.ba`.
 
 If you are not familiar with private reporting, read the [GitHub documentation](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing/privately-reporting-a-security-vulnerability).
 

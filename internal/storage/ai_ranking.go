@@ -141,11 +141,16 @@ func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAna
 	}
 	defer tx.Rollback()
 
+	// Legacy clients display ai_summary as model-generated prose.
+	summary := result.Analysis.Summary
+	if result.Analysis.Excerpt {
+		summary = ""
+	}
 	if _, err := tx.Exec(`
 		UPDATE entries SET ai_summary=$1, ai_score=$2, ai_summarized_at=now(),
 			ai_failure_count=0, ai_last_error='', ai_last_attempted_at=NULL
 		WHERE id=$3 AND user_id=$4
-	`, result.Analysis.Summary, legacyScore, entry.ID, entry.UserID); err != nil {
+	`, summary, legacyScore, entry.ID, entry.UserID); err != nil {
 		return fmt.Errorf("store: unable to update AI summary for entry #%d: %v", entry.ID, err)
 	}
 
@@ -329,14 +334,23 @@ func (s *Storage) InsertAIFeedbackEvents(userID int64, events []model.AIFeedback
 		}
 		var id int64
 		var createdAt time.Time
+		// The explicit correction and the visible decision must be atomic.
+		// Freeze it against a concurrent rescore. Replayed request IDs do nothing.
 		err = s.db.QueryRow(`
+			WITH recorded AS (
 			INSERT INTO ai_feedback_events (user_id, entry_id, event_type, reason, context, request_id)
 			-- Explicit casts: PostgreSQL cannot infer one type for a parameter
 			-- used both in the select list and in the subquery.
 			SELECT $1::bigint, NULLIF($2::bigint, 0), $3, $4, $5, $6
 			WHERE $2::bigint = 0 OR EXISTS (SELECT 1 FROM entries WHERE id=$2::bigint AND user_id=$1::bigint)
 			ON CONFLICT (user_id, request_id) DO NOTHING
-			RETURNING id, created_at
+			RETURNING id, created_at, user_id, entry_id, event_type
+			), restored AS (
+				UPDATE entry_ai_analysis a SET folded=false, frozen_at=COALESCE(a.frozen_at,now())
+				FROM recorded r WHERE r.event_type='unfold_correction' AND a.user_id=r.user_id
+					AND a.entry_id=r.entry_id AND a.folded
+			)
+			SELECT id, created_at FROM recorded
 		`, userID, event.EntryID, event.Type, event.Reason, contextJSON, event.RequestID).Scan(&id, &createdAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
@@ -586,19 +600,19 @@ func (s *Storage) SplitClusterIDs(userID, entryID int64) (map[int64]bool, error)
 // EnsureAICluster returns the cluster of the matched entry, creating one
 // when the matched entry is not clustered yet.
 func (s *Storage) EnsureAICluster(userID, matchedEntryID int64) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
 	var clusterID int64
-	err := s.db.QueryRow(`SELECT COALESCE(cluster_id, 0) FROM entry_ai_analysis WHERE user_id=$1 AND entry_id=$2`, userID, matchedEntryID).Scan(&clusterID)
+	err = tx.QueryRow(`SELECT COALESCE(cluster_id, 0) FROM entry_ai_analysis WHERE user_id=$1 AND entry_id=$2 FOR UPDATE`, userID, matchedEntryID).Scan(&clusterID)
 	if err != nil {
 		return 0, fmt.Errorf("store: unable to load matched entry cluster: %v", err)
 	}
 	if clusterID != 0 {
 		return clusterID, nil
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
 	if err := tx.QueryRow(`INSERT INTO entry_ai_clusters (user_id, representative_entry_id) VALUES ($1, $2) RETURNING id`, userID, matchedEntryID).Scan(&clusterID); err != nil {
 		return 0, fmt.Errorf("store: unable to create cluster: %v", err)
 	}

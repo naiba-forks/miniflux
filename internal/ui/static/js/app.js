@@ -1292,129 +1292,6 @@ function initializeTouchHandler() {
 
 
 /**
- * Initialize AI Digest page summary functionality.
- * Collects all entry IDs on the page, sends them to the backend to generate
- * a combined digest from their existing AI summaries, and displays the result.
- */
-function initializeAIDigestPageSummary() {
-    const generateBtn = document.getElementById("ai-generate-page-summary");
-    if (!generateBtn) return;
-
-    const summaryContent = document.getElementById("ai-page-summary-content");
-    const summaryText = document.getElementById("ai-page-summary-text");
-
-    function showError(message) {
-        summaryText.textContent = message;
-        summaryContent.classList.remove("initially-hidden");
-        summaryContent.classList.add("alert", "alert-error");
-        generateBtn.textContent = generateBtn.dataset.labelDefault;
-        generateBtn.disabled = false;
-    }
-
-    generateBtn.addEventListener("click", () => {
-        const items = document.querySelectorAll("article.entry-item[data-id]");
-        if (items.length === 0) return;
-
-        const entryIDs = Array.from(items).map(el => parseInt(el.dataset.id, 10));
-        const defaultLabel = generateBtn.dataset.labelDefault;
-        const loadingLabel = generateBtn.dataset.labelLoading;
-        generateBtn.textContent = loadingLabel;
-        generateBtn.disabled = true;
-
-        // Stop any ongoing TTS when regenerating.
-        stopReadAloud();
-
-        const submitUrl = document.body.dataset.aiPageSummaryUrl;
-        const statusUrl = document.body.dataset.aiPageSummaryStatusUrl;
-
-        sendPOSTRequest(submitUrl, { entry_ids: entryIDs }).then(async resp => {
-            if (!resp.ok) {
-                let message = `HTTP ${resp.status}`;
-                try {
-                    const data = await resp.json();
-                    message = data.error_message || message;
-                } catch (_) {
-                    // Keep the HTTP status fallback.
-                }
-                showError(message);
-                return;
-            }
-            // Poll for result every 2 seconds.
-            const pollInterval = setInterval(() => {
-                fetch(statusUrl, {
-                    headers: { "X-Csrf-Token": document.body.dataset.csrfToken || "" }
-                })
-                .then(r => r.json())
-                .then(data => {
-                    if (data.status === "done") {
-                        clearInterval(pollInterval);
-                        summaryText.textContent = data.summary;
-                        summaryContent.classList.remove("initially-hidden");
-                        summaryContent.classList.remove("alert", "alert-error");
-                        const readAloudBtn = document.getElementById("ai-read-aloud-btn");
-                        if (readAloudBtn) readAloudBtn.classList.remove("initially-hidden");
-                        generateBtn.textContent = defaultLabel;
-                        generateBtn.disabled = false;
-                    } else if (data.status === "error") {
-                        clearInterval(pollInterval);
-                        showError(data.error);
-                    }
-                })
-                .catch(() => {
-                    clearInterval(pollInterval);
-                    showError(generateBtn.dataset.labelError);
-                });
-            }, 2000);
-        }).catch(error => showError(error.message));
-    });
-}
-
-function stopReadAloud() {
-    if (window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-    }
-    const readAloudBtn = document.getElementById("ai-read-aloud-btn");
-    if (readAloudBtn) {
-        readAloudBtn.textContent = readAloudBtn.dataset.labelRead;
-        readAloudBtn.disabled = false;
-    }
-}
-
-function initializeReadAloudButton() {
-    const readAloudBtn = document.getElementById("ai-read-aloud-btn");
-    if (!readAloudBtn) return;
-    if (!window.speechSynthesis) {
-        readAloudBtn.remove();
-        return;
-    }
-
-    readAloudBtn.addEventListener("click", () => {
-        if (window.speechSynthesis.speaking) {
-            stopReadAloud();
-            return;
-        }
-
-        const summaryText = document.getElementById("ai-page-summary-text");
-        if (!summaryText || !summaryText.textContent.trim()) return;
-
-        const userLang = (document.body.dataset.userLanguage || "en_US").replace("_", "-");
-
-        const utterance = new SpeechSynthesisUtterance(summaryText.textContent.trim());
-        utterance.lang = userLang;
-
-        utterance.onend = () => {
-            readAloudBtn.textContent = readAloudBtn.dataset.labelRead;
-        };
-        utterance.onerror = () => {
-            readAloudBtn.textContent = readAloudBtn.dataset.labelRead;
-        };
-
-        readAloudBtn.textContent = readAloudBtn.dataset.labelStop;
-        window.speechSynthesis.speak(utterance);
-    });
-}
-
-/**
  * Initialize backfill status polling and stop button on the integrations page.
  * Polls the backfill status endpoint and updates button states accordingly.
  */
@@ -1580,49 +1457,126 @@ function initializeBackfillStatusPolling() {
     checkStatus();
 }
 
-function initializeAITestConnection() {
-    const button = document.getElementById("ai-test-connection");
+function initializeAIModels() {
+    const list = document.getElementById("ai-models");
+    if (!list) return;
+
+    const provider = document.getElementById("ai-provider");
+    const test = document.getElementById("ai-test-connection");
+    const read = document.getElementById("ai-read-limits");
     const result = document.getElementById("ai-test-connection-result");
-    const testUrl = document.body.dataset.aiTestConnectionUrl;
-    if (!button || !result || !testUrl) return;
+    const fields = ["context_window", "max_input_tokens", "max_output_tokens"];
+    const nameOf = row => row.querySelector("[name=ai_model]").value.trim();
+    const limitOf = (row, field) => row.querySelector(`[name=ai_${field}]`);
+    let revision = 0;
 
-    button.addEventListener("click", () => {
-        const providerURL = document.getElementById("form-ai-provider-url").value;
-        const apiKey = document.getElementById("form-ai-api-key").value;
-        const model = document.getElementById("form-ai-model").value;
+    function changed() {
+        revision++;
+        result.className = "initially-hidden";
+    }
 
-        button.disabled = true;
+    function clearRow(row) {
+        row.querySelectorAll("input").forEach(input => {
+            delete input.dataset.deployment;
+            input.defaultValue = "";
+            input.value = "";
+        });
+    }
+
+    provider.addEventListener("input", changed);
+    // Limits describe a deployment. Do not carry them over to a different model.
+    list.addEventListener("change", event => {
+        const input = event.target;
+        if (input.name !== "ai_model") return;
+        const previous = input.dataset.deployment ?? input.defaultValue;
+        const name = input.value.trim();
+        if (previous && name !== previous) {
+            const row = input.closest(".ai-model-row");
+            fields.forEach(field => { limitOf(row, field).value = ""; });
+        }
+        input.dataset.deployment = name;
+    });
+    document.getElementById("ai-add-model").addEventListener("click", () => {
+        const row = list.firstElementChild.cloneNode(true);
+        clearRow(row);
+        list.append(row);
+        row.querySelector("input").focus();
+        changed();
+    });
+    list.addEventListener("click", event => {
+        const row = event.target.closest(".ai-model-row");
+        if (!row) return;
+        if (event.target.closest("[data-move-model]") && row.previousElementSibling) {
+            list.insertBefore(row, row.previousElementSibling);
+            row.querySelector("input").focus();
+        } else if (event.target.closest("[data-remove-model]")) {
+            if (list.childElementCount > 1) row.remove();
+            else clearRow(row);
+        } else {
+            return;
+        }
+        changed();
+    });
+
+    function fillLimits(limits) {
+        let filled = false;
+        for (const row of list.children) {
+            const model = limits[nameOf(row)];
+            if (!model) continue;
+            for (const field of fields) {
+                const input = limitOf(row, field);
+                if (!input.value && model[field] > 0) {
+                    input.value = model[field];
+                    filled = true;
+                }
+            }
+        }
+        return filled ? read.dataset.labelSuccess : read.dataset.labelEmpty;
+    }
+
+    async function check(button, url) {
+        for (const input of provider.querySelectorAll("input")) {
+            if (!input.reportValidity()) return;
+        }
+        const models = [];
+        for (const row of list.children) {
+            const model = {name: nameOf(row)};
+            for (const field of fields) {
+                const input = limitOf(row, field);
+                if (input.value) model[field] = input.valueAsNumber;
+            }
+            if (model.name || Object.keys(model).length > 1) models.push(model);
+        }
+        const snapshot = revision;
+        const label = button.textContent;
+        read.disabled = test.disabled = true;
         button.textContent = button.dataset.labelLoading;
         result.className = "initially-hidden";
-
-        sendPOSTRequest(testUrl, {
-            provider_url: providerURL,
-            api_key: apiKey,
-            model: model,
-        }).then(async response => {
-            if (response.ok) {
-                result.textContent = result.dataset.labelSuccess;
-                result.className = "alert alert-success";
-            } else {
-                let message = `HTTP ${response.status}`;
-                try {
-                    const data = await response.json();
-                    message = data.error_message || message;
-                } catch (_) {
-                    // Keep the HTTP status fallback.
-                }
-                result.textContent = message;
-                result.className = "alert alert-error";
-            }
-        }).catch(error => {
+        try {
+            const response = await sendPOSTRequest(url, {
+                provider_url: document.getElementById("form-ai-provider-url").value,
+                api_key: document.getElementById("form-ai-api-key").value,
+                models,
+            });
+            const data = await response.json().catch(() => null);
+            if (revision !== snapshot) return;
+            if (!response.ok || !data) throw new Error(data?.error_message || `HTTP ${response.status}`);
+            result.textContent = button === read ? fillLimits(data) : result.dataset.labelSuccess;
+            result.className = "alert alert-success";
+        } catch (error) {
+            if (revision !== snapshot) return;
             result.textContent = error.message;
             result.className = "alert alert-error";
-        }).finally(() => {
-            button.disabled = false;
-            button.textContent = button.dataset.labelDefault;
-        });
-    });
+        } finally {
+            read.disabled = test.disabled = false;
+            button.textContent = label;
+        }
+    }
+
+    test.addEventListener("click", () => check(test, document.body.dataset.aiTestConnectionUrl));
+    read.addEventListener("click", () => check(read, read.dataset.url));
 }
+
 /**
  * Generate an idempotency key for AI feedback requests.
  *
@@ -2000,10 +1954,8 @@ initializeKeyboardShortcuts();
 initializeTouchHandler();
 initializeClickHandlers();
 initializeServiceWorker();
-initializeAIDigestPageSummary();
-initializeReadAloudButton();
 initializeBackfillStatusPolling();
-initializeAITestConnection();
+initializeAIModels();
 initializeAIRankingHandlers();
 initializeAISettingsPage();
 initializeAIPushTestButtons();

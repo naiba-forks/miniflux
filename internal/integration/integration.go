@@ -744,7 +744,7 @@ func PushEntries(feed *model.Feed, entries model.Entries, userIntegrations *mode
 // Entries that already have an analysis are skipped to avoid wasting tokens.
 // This function is called in the same goroutine as PushEntries (already async).
 func SummarizeEntries(store *storage.Storage, entries model.Entries, userIntegrations *model.Integration, language string) {
-	if !aiIntegrationComplete(userIntegrations) {
+	if !userIntegrations.AIConfigured() {
 		return
 	}
 	pending, err := entriesWithoutAIAnalysis(store, userIntegrations.UserID, entries)
@@ -880,7 +880,7 @@ func runAIBackfill(store *storage.Storage, userID int64, userIntegrations *model
 	if !tryStartAIProcessing(userID, mode, 0) {
 		return
 	}
-	if !aiIntegrationComplete(userIntegrations) {
+	if !userIntegrations.AIConfigured() {
 		err := errors.New("AI integration is disabled or incomplete")
 		recordAIProcessingFailure(userID, err)
 		finishAIProcessing(userID, AIProcessingStatusFailed, err)

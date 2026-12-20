@@ -78,7 +78,7 @@ func replayRanking(settings *model.AISettings, rows map[int64]*storage.AIEntryTr
 		fact.ClusterSize = 1
 		fact.IsRepresentative = true
 		facts[id] = fact
-		if !row.AnalyzedAt.Before(since) {
+		if !row.Analysis.Excerpt && !row.AnalyzedAt.Before(since) {
 			key := row.AnalyzedAt.In(since.Location()).Format(time.DateOnly)
 			days[key] = append(days[key], id)
 		}

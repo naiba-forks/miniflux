@@ -76,7 +76,7 @@ func runAISummaryCycle(store *storage.Storage) (int, int) {
 			continue
 		}
 
-		if !aiIntegrationComplete(integration) {
+		if !integration.AIConfigured() {
 			continue
 		}
 
@@ -134,6 +134,9 @@ func processUserEntries(store *storage.Storage, user *model.User, integration *m
 // runPeriodicAIJobs runs jobs that are due for a user. Each job logs its
 // own errors; one failing job does not block the others.
 func runPeriodicAIJobs(store *storage.Storage, user *model.User, integration *model.Integration, now time.Time) {
+	if err := store.PruneAIGenerations(user.ID); err != nil {
+		slog.Warn("AI: unable to expire generations", slog.Any("error", err))
+	}
 	if err := RetrainAIRankingModelIfDue(store, user.ID, now); err != nil {
 		slog.Warn("AI ranking: nightly retraining failed", slog.Int64("user_id", user.ID), slog.Any("error", err))
 	}

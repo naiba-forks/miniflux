@@ -46,7 +46,7 @@ func (h *handler) showAboutPage(w http.ResponseWriter, r *http.Request) {
 		view.Set("db_usage", dbSize)
 	}
 
-	view.Set("obscura_process_count", headless.ObscuraProcessCount())
+	view.Set("moli_process_count", headless.ActiveProcessCount())
 
 	view.HTML(w, r, "about")
 }

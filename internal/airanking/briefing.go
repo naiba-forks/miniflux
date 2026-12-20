@@ -25,6 +25,45 @@ type BriefingArticle struct {
 	Preview                                string
 	Up, Down                               bool
 	Related                                BriefingStack
+	EventText                              string
+	Citations                              []BriefingCitation
+}
+
+type BriefingCitation struct {
+	Number int
+	ID     int64
+	Title  string
+}
+
+// Only the latest report may supply an update. A split, fold, removal,
+// or change in reading history invalidates the original comparison.
+func (a *BriefingArticle) attachEvent() {
+	if a.ClusterID == 0 {
+		return
+	}
+	latest := a
+	visible := map[int64]*BriefingArticle{a.ID: a}
+	for _, item := range a.Related {
+		visible[item.ID] = item
+		if item.Published.After(latest.Published) || (item.Published.Equal(latest.Published) && item.ID > latest.ID) {
+			latest = item
+		}
+	}
+	event := latest.Analysis.Event
+	if event == nil || event.Text == "" || len(event.SourceIDs) == 0 || event.PreviousID != latest.PreviousID || event.PreviousID != a.PreviousID {
+		return
+	}
+	var citations []BriefingCitation
+	for _, id := range event.SourceIDs {
+		item := visible[id]
+		if item == nil || item.Folded || item.PreviousID != event.PreviousID {
+			return
+		}
+		citations = append(citations, BriefingCitation{len(citations) + 1, id, item.Title})
+		delete(visible, id)
+	}
+	a.EventText, a.Citations = event.Text, citations
+	a.Preview = briefingText(event.Text, 90)
 }
 
 type BriefingGroup struct {
@@ -161,8 +200,11 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 	for i := range input {
 		article := input[i]
 		a := &article
-		a.Related = nil
+		a.Related, a.Citations, a.EventText = nil, nil, ""
 		a.Preview = briefingText(a.Analysis.Summary, 90)
+		if a.Folded && !a.Later && !a.Watch {
+			continue
+		}
 		if a.Later && !a.Watch {
 			b.Later = append(b.Later, a)
 			continue
@@ -196,7 +238,7 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 	feeds := map[int64]int{}
 	topics := map[string]int{}
 	representatives := map[int64]*BriefingArticle{}
-	var rest []*BriefingArticle
+	var leads, rest []*BriefingArticle
 	for _, a := range pool {
 		news := a.Analysis.ContentType == ContentTypeNews
 		if (news || a.Analysis.ContentType == ContentTypePromotion) && (a.Collected.Sub(a.Published) > 24*time.Hour || now.Sub(a.Published) > 72*time.Hour) {
@@ -212,6 +254,16 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 			}
 			representatives[a.ClusterID] = a
 		}
+		leads = append(leads, a)
+	}
+	for _, a := range leads {
+		a.attachEvent()
+		if a.EventText != "" {
+			a.Score += .06
+		}
+	}
+	sort.SliceStable(leads, func(i, j int) bool { return leads[i].Score > leads[j].Score })
+	for _, a := range leads {
 		if a.Explore && len(b.Explore) < min(2, minutes/3) && budget >= utf8.RuneCountInString(a.Title)+20 {
 			b.Explore = append(b.Explore, a)
 			budget -= utf8.RuneCountInString(a.Title) + 20
@@ -219,6 +271,9 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 		}
 		topic := strings.ToLower(briefingTopic(a, counts))
 		cost := utf8.RuneCountInString(a.Title) + utf8.RuneCountInString(a.Preview) + 24
+		if a.PreviousID != 0 {
+			cost += min(80, utf8.RuneCountInString(a.Previous)) + 12
+		}
 		if a.Score >= .45 && !a.Explore && a.Analysis.ContentType != ContentTypePromotion &&
 			len(b.Picks) < limit && feeds[a.FeedID] < perFeed && (topic == "" || topics[topic] < perFeed) &&
 			budget >= cost {
@@ -258,6 +313,9 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 	var candidates []BriefingGroup
 	for _, a := range rest {
 		topic := briefingTopic(a, counts)
+		if topic == "" && (a.EventText != "" || a.PreviousID != 0) {
+			topic = briefingText(a.Title, 60)
+		}
 		if topic == "" {
 			b.Other = append(b.Other, a)
 			continue
@@ -268,8 +326,8 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 			idx = len(candidates)
 			indices[key] = idx
 			lead := briefingText(a.Title, 80)
-			if key.news {
-				lead = briefingText(a.Analysis.Summary, 96)
+			if key.news || a.EventText != "" || a.PreviousID != 0 {
+				lead = a.Preview
 			}
 			candidates = append(candidates, BriefingGroup{Topic: topic, Lead: lead})
 		}
@@ -287,6 +345,32 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 			b.Other = append(b.Other, group.Items...)
 		}
 	}
+}
+
+// HighlightIDs returns only the sources of visible highlights in display
+// order. Never send collapsed groups, watches or saved items by accident.
+func (b Briefing) HighlightIDs(limit int) []int64 {
+	var ids []int64
+	add := func(a *BriefingArticle) {
+		if len(a.Citations) == 0 {
+			ids = append(ids, a.ID)
+			return
+		}
+		for _, citation := range a.Citations {
+			ids = append(ids, citation.ID)
+		}
+	}
+	for _, a := range b.Picks {
+		add(a)
+	}
+	for _, group := range b.Groups {
+		add(group.Items[0])
+	}
+	return ids[:min(max(0, limit), len(ids))]
+}
+
+func (a BriefingArticle) PreviousPreview() string {
+	return briefingText(a.Previous, 80)
 }
 
 // Subdivide a long collapsed list without losing or reordering articles

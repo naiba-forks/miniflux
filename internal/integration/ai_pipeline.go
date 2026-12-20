@@ -13,6 +13,7 @@ import (
 	"miniflux.app/v2/internal/airanking"
 	"miniflux.app/v2/internal/integration/ai"
 	"miniflux.app/v2/internal/model"
+	"miniflux.app/v2/internal/reader/scraper"
 	"miniflux.app/v2/internal/storage"
 )
 
@@ -39,14 +40,10 @@ type aiEntryProcessor struct {
 	pushCandidates   []aiPushCandidate
 }
 
-func aiIntegrationComplete(userIntegrations *model.Integration) bool {
-	return userIntegrations.AIEnabled && userIntegrations.AIProviderURL != "" && userIntegrations.AIAPIKey != "" && userIntegrations.AIModel != ""
-}
-
 // newAIEntryProcessor loads the per-user context. unfreeze is set by an
 // explicit force refresh, which may re-decide entries already displayed.
 func newAIEntryProcessor(store *storage.Storage, userIntegrations *model.Integration, language string, unfreeze bool) (*aiEntryProcessor, error) {
-	if !aiIntegrationComplete(userIntegrations) {
+	if !userIntegrations.AIConfigured() {
 		return nil, errors.New("AI integration is disabled or incomplete")
 	}
 	userID := userIntegrations.UserID
@@ -59,7 +56,7 @@ func newAIEntryProcessor(store *storage.Storage, userIntegrations *model.Integra
 		userID:   userID,
 		language: language,
 		settings: settings,
-		llm:      ai.NewClient(userIntegrations.AIProviderURL, userIntegrations.AIAPIKey, userIntegrations.AIModel),
+		llm:      ai.NewReaderClient(store, userIntegrations, unfreeze),
 		unfreeze: unfreeze,
 	}
 	if settings.EmbeddingEnabled() {
@@ -188,15 +185,19 @@ func entryFactsFromRow(row *storage.AIEntryTrainingRow) airanking.EntryFacts {
 	}
 }
 
-// process analyzes, clusters, values and ranks one entry, then stores the
-// result atomically. Any error leaves the entry unprocessed so it is retried
-// (and counted against the retry limit by the caller).
-func (p *aiEntryProcessor) process(entry *model.Entry) error {
+// prepare resolves inexpensive features and prior event membership first.
+func (p *aiEntryProcessor) prepare(entry *model.Entry) (*analysisSource, error) {
+	// Older entries may contain a challenge page. Keep their real titles
+	// available for watches, but never embed or summarize the challenge.
+	content := entry.Content
+	if errors.Is(scraper.ValidateArticleContent(content), scraper.ErrVerificationPage) {
+		content = ""
+	}
 	var vector []float32
 	if p.embedder != nil {
 		var err error
-		if vector, err = p.embedder.Embed(ai.EmbeddingInput(entry.Title, entry.Content)); err != nil {
-			return err
+		if vector, err = p.embedder.Embed(ai.EmbeddingInput(entry.Title, content)); err != nil {
+			return nil, err
 		}
 	}
 
@@ -205,36 +206,55 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 		FeedID:           entry.FeedID,
 		Title:            entry.Title,
 		Vector:           vector,
-		ContentLength:    utf8.RuneCountInString(entry.Content),
+		ContentLength:    utf8.RuneCountInString(content),
 		ClusterSize:      1,
 		IsRepresentative: true,
 	}
 	before, examples := p.stats.FeatureInputFor(fact)
-	// Observe the cheap prediction before the LLM. A high score cannot suppress
-	// a watch, a summary or a push while this policy is being evaluated.
 	var preReject *float64
 	if pre := p.ranking.PreAnalysis; pre != nil {
 		score := pre.Predict(airanking.PreAnalysisFeatures(airanking.BuildFeatures(before)))
 		preReject = &score
 	}
 
-	analysis, llmModel, err := p.llm.AnalyzeEntry(ai.AnalysisInput{
+	source := &analysisSource{entry: entry, fact: fact, before: before, preReject: preReject, input: ai.AnalysisInput{
 		Title:                  entry.Title,
-		Content:                entry.Content,
+		Content:                content,
 		Language:               p.language,
 		InterestProfile:        p.settings.InterestProfile,
 		LearnedInterestProfile: activeLearnedProfile(p.settings, time.Now()),
 		Examples:               analysisExamples(examples),
 		Watches:                p.analysisWatches(),
-	})
-	if err != nil {
-		return err
+	}}
+	if len(vector) > 0 {
+		excluded, err := p.store.SplitClusterIDs(p.userID, entry.ID)
+		if err != nil {
+			return nil, err
+		}
+		source.excluded = excluded
+		source.match = p.closestReport(entry.ID, vector, excluded)
 	}
+	if preReject != nil && !p.unfreeze && !entry.Starred && !p.settings.PushHighValueEnabled && len(p.watches) == 0 &&
+		source.match.EntryID == 0 && airanking.CanUseExcerpt(*preReject, p.settings.FoldThreshold, examples) {
+		features := airanking.PreAnalysisFeatures(airanking.BuildFeatures(before))
+		decision := airanking.Decide(p.ranking.PreAnalysis, airanking.DecisionInput{EntryID: entry.ID, Features: features, Quality: .5, FoldThreshold: p.settings.FoldThreshold, ExplorationAllowed: p.explorationsLeft > 0})
+		if decision.Folded && ai.SourceExcerpt(entry.Title, content) != "" {
+			source.local = &decision
+		}
+	}
+	return source, nil
+}
+
+// persist records each source separately for ranking, watches, and feedback.
+func (p *aiEntryProcessor) persist(source *analysisSource, analysis *airanking.Analysis, llmModel string) error {
+	entry, fact, before, preReject := source.entry, source.fact, source.before, source.preReject
+	vector := fact.Vector
+	var err error
 	fact.Analysis = *analysis
 
 	var clusterID int64
 	if vector != nil {
-		clusterID, fact.ClusterSize, fact.IsRepresentative, err = p.assignCluster(entry, vector, analysis)
+		clusterID, fact.ClusterSize, fact.IsRepresentative, err = p.assignCluster(source, analysis)
 		if err != nil {
 			return err
 		}
@@ -250,6 +270,11 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 		FoldThreshold:      p.settings.FoldThreshold,
 		ExplorationAllowed: p.explorationsLeft > 0 && len(matches) == 0,
 	})
+	if source.local != nil {
+		decision = *source.local
+		// No full-model counterpart exists for a local excerpt.
+		preReject = nil
+	}
 	if decision.Exploration {
 		p.explorationsLeft--
 	}
@@ -290,6 +315,9 @@ func (p *aiEntryProcessor) process(entry *model.Entry) error {
 	}
 
 	entry.AISummary = analysis.Summary
+	if analysis.Excerpt {
+		entry.AISummary = ""
+	}
 	entry.AIScore = decision.DisplayScore()
 	p.queuePush(entry, analysis, decision, matches)
 	return nil
@@ -303,20 +331,25 @@ func analysisExamples(neighbors []airanking.LabeledNeighbor) []ai.AnalysisExampl
 	return examples
 }
 
-// assignCluster joins the most similar recent entry's event cluster.
-func (p *aiEntryProcessor) assignCluster(entry *model.Entry, vector []float32, analysis *airanking.Analysis) (int64, int, bool, error) {
-	excluded, err := p.store.SplitClusterIDs(p.userID, entry.ID)
-	if err != nil {
-		return 0, 1, true, err
-	}
-	candidates := make([]airanking.ClusterCandidate, 0, len(p.clusterCands))
+func (p *aiEntryProcessor) closestReport(id int64, vector []float32, excluded map[int64]bool) airanking.ClusterCandidate {
+	var best airanking.ClusterCandidate
+	threshold := p.settings.DedupThreshold
 	for _, candidate := range p.clusterCands {
-		if candidate.EntryID != entry.ID {
-			candidates = append(candidates, candidate)
+		if candidate.EntryID == id || excluded[candidate.ClusterID] {
+			continue
+		}
+		score := airanking.Similarity(vector, candidate.Vector)
+		if score >= threshold && (score > threshold || candidate.EntryID > best.EntryID) {
+			best, threshold = candidate, score
 		}
 	}
-	match, _, ok := airanking.FindCluster(vector, candidates, p.settings.DedupThreshold, excluded)
-	if !ok {
+	return best
+}
+
+func (p *aiEntryProcessor) assignCluster(source *analysisSource, analysis *airanking.Analysis) (int64, int, bool, error) {
+	entry := source.entry
+	match := p.closestReport(entry.ID, source.fact.Vector, source.excluded)
+	if match.EntryID == 0 {
 		return 0, 1, true, nil
 	}
 	clusterID, err := p.store.EnsureAICluster(p.userID, match.EntryID)
@@ -385,12 +418,11 @@ func processAIEntries(store *storage.Storage, processor *aiEntryProcessor, entri
 	defer processor.dispatchPushes()
 	processed := 0
 	consecutiveErrors := 0
-	for _, entry := range entries {
-		if stop != nil && stop() {
-			return processed, errAIProcessingStopped
+	finish := func(entry *model.Entry, err error) error {
+		if errors.Is(err, storage.ErrBriefingBusy) {
+			return err
 		}
-		setAIProcessingCurrentEntry(processor.userID, entry.ID, entry.Title)
-		if err := processor.process(entry); err != nil {
+		if err != nil {
 			consecutiveErrors++
 			recordEntryAISummaryFailure(store, processor.userID, entry.ID, err)
 			slog.Warn("AI processing failed for entry",
@@ -401,13 +433,40 @@ func processAIEntries(store *storage.Storage, processor *aiEntryProcessor, entri
 				slog.Any("error", err),
 			)
 			if consecutiveErrors >= model.MaxAISummaryFailures {
-				return processed, fmt.Errorf("aborted after %d consecutive errors: %w", consecutiveErrors, err)
+				return fmt.Errorf("aborted after %d consecutive errors: %w", consecutiveErrors, err)
 			}
-			continue
+			return nil
 		}
 		consecutiveErrors = 0
 		processed++
 		recordAIProcessingSuccess(processor.userID)
+		return nil
+	}
+	// Bound memory and allow cancellation between embeddings and generations.
+	for start := 0; start < len(entries); start += 32 {
+		var prepared []*analysisSource
+		for _, entry := range entries[start:min(start+32, len(entries))] {
+			if stop != nil && stop() {
+				return processed, errAIProcessingStopped
+			}
+			setAIProcessingCurrentEntry(processor.userID, entry.ID, entry.Title)
+			source, err := processor.prepare(entry)
+			if err != nil {
+				if abort := finish(entry, err); abort != nil {
+					return processed, abort
+				}
+				continue
+			}
+			prepared = append(prepared, source)
+		}
+		for _, group := range planAnalysis(prepared, processor.settings.DedupThreshold) {
+			if stop != nil && stop() {
+				return processed, errAIProcessingStopped
+			}
+			if err := processor.processGroup(group, stop, finish); err != nil {
+				return processed, err
+			}
+		}
 	}
 	return processed, nil
 }
@@ -415,20 +474,29 @@ func processAIEntries(store *storage.Storage, processor *aiEntryProcessor, entri
 var errAIProcessingStopped = errors.New("AI processing stopped by user request")
 
 // AnalyzeEntryNow analyzes a single entry synchronously (API endpoint).
-// An entry that already has an analysis is left unchanged.
+// Upgrade local excerpts on demand. Reuse an existing model summary.
 func AnalyzeEntryNow(store *storage.Storage, userIntegrations *model.Integration, language string, entry *model.Entry) error {
-	pending, err := entriesWithoutAIAnalysis(store, userIntegrations.UserID, model.Entries{entry})
-	if err != nil || len(pending) == 0 {
+	existing, err := store.EntryAIAnalyses(userIntegrations.UserID, []int64{entry.ID})
+	if err != nil {
 		return err
+	}
+	if row := existing[entry.ID]; row != nil && !row.Analysis.Excerpt {
+		entry.AISummary = row.Analysis.Summary
+		return nil
 	}
 	processor, err := newAIEntryProcessor(store, userIntegrations, language, false)
 	if err != nil {
 		return err
 	}
 	defer processor.dispatchPushes()
-	if err := processor.process(entry); err != nil {
-		recordEntryAISummaryFailure(store, userIntegrations.UserID, entry.ID, err)
-		return err
+	source, err := processor.prepare(entry)
+	if err == nil {
+		// An explicit request always evaluates the full source.
+		source.local = nil
+		err = processor.processGroup([]*analysisSource{source}, nil, func(_ *model.Entry, err error) error { return err })
 	}
-	return nil
+	if err != nil && !errors.Is(err, storage.ErrBriefingBusy) {
+		recordEntryAISummaryFailure(store, userIntegrations.UserID, entry.ID, err)
+	}
+	return err
 }

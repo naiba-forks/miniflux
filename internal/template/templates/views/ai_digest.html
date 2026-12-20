@@ -33,15 +33,6 @@
                     data-label-no="{{ t "confirm.no" }}"
                     data-label-loading="{{ t "confirm.loading" }}">{{ icon "mark-all-as-read" }}{{ t "menu.mark_all_as_read" }}</button>
             </li>
-            <li>
-                <button
-                    class="page-button"
-                    id="ai-generate-page-summary"
-                    data-label-loading="{{ t "page.ai_digest.generating_summary" }}"
-                    data-label-default="{{ t "page.ai_digest.generate_summary" }}"
-                    data-label-error="{{ t "error.http_internal_server_error" }}"
-                >{{ icon "brain" }}{{ t "page.ai_digest.generate_summary" }}</button>
-            </li>
             {{ end }}
         </ul>
     </nav>
@@ -54,17 +45,6 @@
 {{ if not .entries }}
     <p role="alert" class="alert alert-info">{{ t "alert.no_ai_digest_entry" }}</p>
 {{ else }}
-    <!-- AI page summary result area (populated by JS after generation) -->
-    <div class="ai-page-summary-content initially-hidden" id="ai-page-summary-content" role="status">
-        <button
-            class="page-button initially-hidden"
-            id="ai-read-aloud-btn"
-            data-label-read="{{ t "page.ai_digest.read_aloud" }}"
-            data-label-stop="{{ t "page.ai_digest.stop_reading" }}"
-        >{{ t "page.ai_digest.read_aloud" }}</button>
-        <div class="ai-page-summary-text" id="ai-page-summary-text"></div>
-    </div>
-
     <div class="pagination-top">
         {{ template "pagination" .pagination -}}
     </div>

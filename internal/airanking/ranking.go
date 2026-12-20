@@ -247,3 +247,24 @@ func DecayWeight(labelTime, now time.Time, halfLifeDays int) float64 {
 	}
 	return math.Pow(0.5, ageDays/float64(halfLifeDays))
 }
+
+// CanUseExcerpt requires corroborating topic votes. Quality complaints,
+// isolated dislikes and conflicting evidence never qualify.
+func CanUseExcerpt(score, foldThreshold float64, examples []LabeledNeighbor) bool {
+	if !(score >= max(.90, foldThreshold) && score <= 1) {
+		return false
+	}
+	rejects := map[int64]bool{}
+	for _, n := range examples {
+		if n.EntryID <= 0 || !n.Explicit || !(n.Weight >= .5 && n.Similarity >= .80) {
+			continue
+		}
+		if n.Y != 1 {
+			return false
+		}
+		if n.Reason == ReasonNotInterested || n.Reason == "" {
+			rejects[n.EntryID] = true
+		}
+	}
+	return len(rejects) >= 3
+}

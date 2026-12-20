@@ -52,7 +52,7 @@
             {{ with $insight }}{{ if .Analysis.Summary }}
             <details class="ai-folded-review-summary">
                 <summary>{{ t "ai.folded_review_show_summary" }}</summary>
-                <p class="ai-compact-summary">{{ .Analysis.Summary }}</p>
+                <p class="ai-compact-summary">{{ if .Analysis.Excerpt }}<strong>{{ t "briefing.excerpt" }}</strong> · {{ end }}{{ .Analysis.Summary }}</p>
             </details>
             {{ end }}{{ end }}
             {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry "aiInsight" $insight }}

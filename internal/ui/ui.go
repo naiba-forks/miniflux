@@ -158,9 +158,8 @@ func Serve(store *storage.Storage, pool *worker.Pool) http.Handler {
 	mux.HandleFunc("POST /ai-force-backfill", handler.aiForceBackfill)
 	mux.HandleFunc("GET /ai-backfill-status", handler.aiBackfillStatus)
 	mux.HandleFunc("POST /ai-stop-backfill", handler.aiStopBackfill)
+	mux.HandleFunc("POST /ai-settings/model-limits", handler.aiModelLimits)
 	mux.HandleFunc("POST /ai-test-connection", handler.aiTestConnection)
-	mux.HandleFunc("POST /ai-page-summary", handler.aiPageSummary)
-	mux.HandleFunc("GET /ai-page-summary-status", handler.aiPageSummaryStatus)
 	mux.HandleFunc("GET /about", handler.showAboutPage)
 
 	// Session pages.

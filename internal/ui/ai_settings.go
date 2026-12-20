@@ -7,6 +7,7 @@ import (
 	json_parser "encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -77,6 +78,11 @@ func (h *handler) showAISettingsPage(w http.ResponseWriter, r *http.Request) {
 	view := view.New(h.tpl, r)
 	view.Set("settings", settings)
 	view.Set("provider", userIntegrations)
+	models := userIntegrations.AIModels
+	if len(models) == 0 {
+		models = []model.AIModel{{}}
+	}
+	view.Set("models", models)
 	view.Set("channels", channels)
 	view.Set("watches", watches)
 	view.Set("report", report)
@@ -109,8 +115,11 @@ func (h *handler) updateAISettings(w http.ResponseWriter, r *http.Request) {
 		response.HTMLServerError(w, r, err)
 		return
 	}
-	providerChanged := applyAIProviderForm(r, userIntegrations)
-	if err := applyAISettingsForm(r, settings); err != nil {
+	providerChanged, err := applyAIProviderForm(r, userIntegrations)
+	if err == nil {
+		err = applyAISettingsForm(r, settings)
+	}
+	if err != nil {
 		sess.SetErrorMessage(printer.Printf("error.ai_settings_invalid", err.Error()))
 		response.HTMLRedirect(w, r, h.routePath("/ai-settings"))
 		return
@@ -135,21 +144,98 @@ func (h *handler) updateAISettings(w http.ResponseWriter, r *http.Request) {
 	response.HTMLRedirect(w, r, h.routePath("/ai-settings"))
 }
 
-// applyAIProviderForm updates the provider fields and reports whether they
-// changed. An empty key field keeps the stored key (it is never echoed).
-func applyAIProviderForm(r *http.Request, userIntegrations *model.Integration) bool {
+// Model rows are submitted in priority order, even without JavaScript.
+func parseAIModels(r *http.Request) ([]model.AIModel, error) {
+	if err := r.ParseForm(); err != nil {
+		return nil, err
+	}
+	names := r.PostForm["ai_model"]
+	var models []model.AIModel
+	for i, name := range names {
+		m := model.AIModel{Name: strings.TrimSpace(name)}
+		for _, limit := range []struct {
+			name  string
+			value *int
+		}{
+			{"ai_context_window", &m.ContextWindow},
+			{"ai_max_input_tokens", &m.MaxInputTokens},
+			{"ai_max_output_tokens", &m.MaxOutputTokens},
+		} {
+			values := r.PostForm[limit.name]
+			if len(values) != len(names) {
+				return nil, errors.New(limit.name)
+			}
+			if v := strings.TrimSpace(values[i]); v != "" {
+				n, err := strconv.Atoi(v)
+				if err != nil || n <= 0 {
+					return nil, errors.New(limit.name)
+				}
+				*limit.value = n
+			}
+		}
+		if m != (model.AIModel{}) {
+			models = append(models, m)
+		}
+	}
+	return models, validateAIModels(models)
+}
+
+func validateAIModels(models []model.AIModel) error {
+	seen := make(map[string]bool)
+	for _, m := range models {
+		if m.Name == "" || m.Name != strings.TrimSpace(m.Name) || strings.ContainsAny(m.Name, ",，\n\r") || seen[m.Name] {
+			return errors.New("ai_model")
+		}
+		seen[m.Name] = true
+		for _, n := range []int{m.ContextWindow, m.MaxInputTokens, m.MaxOutputTokens} {
+			if n < 0 || n > ai.MaxTokenLimit {
+				return errors.New("token limit")
+			}
+		}
+		if m.ContextWindow > 0 && (m.MaxInputTokens > m.ContextWindow || m.MaxOutputTokens > m.ContextWindow) {
+			return errors.New("ai_context_window")
+		}
+	}
+	return nil
+}
+
+func providerAPIKey(stored *model.Integration, providerURL, key string) (string, error) {
+	if key = strings.TrimSpace(key); key != "" {
+		return key, nil
+	}
+	if stored.AIAPIKey != "" && strings.TrimRight(stored.AIProviderURL, "/") != strings.TrimRight(providerURL, "/") {
+		return "", errors.New("ai_api_key")
+	}
+	return stored.AIAPIKey, nil
+}
+
+func applyAIProviderForm(r *http.Request, userIntegrations *model.Integration) (bool, error) {
+	models, err := parseAIModels(r)
+	if err != nil {
+		return false, err
+	}
 	enabled := r.FormValue("ai_enabled") == "1"
+
 	providerURL := strings.TrimSpace(r.FormValue("ai_provider_url"))
-	modelName := strings.TrimSpace(r.FormValue("ai_model"))
-	apiKey := userIntegrations.AIAPIKey
-	if key := strings.TrimSpace(r.FormValue("ai_api_key")); key != "" {
-		apiKey = key
+	apiKey, err := providerAPIKey(userIntegrations, providerURL, r.FormValue("ai_api_key"))
+	if err != nil {
+		return false, err
+	}
+	if enabled {
+		switch {
+		case providerURL == "":
+			return false, errors.New("ai_provider_url")
+		case apiKey == "":
+			return false, errors.New("ai_api_key")
+		case len(models) == 0:
+			return false, errors.New("ai_model")
+		}
 	}
 	changed := userIntegrations.AIEnabled != enabled || userIntegrations.AIProviderURL != providerURL ||
-		userIntegrations.AIModel != modelName || userIntegrations.AIAPIKey != apiKey
+		!slices.Equal(userIntegrations.AIModels, models) || userIntegrations.AIAPIKey != apiKey
 	userIntegrations.AIEnabled, userIntegrations.AIProviderURL = enabled, providerURL
-	userIntegrations.AIModel, userIntegrations.AIAPIKey = modelName, apiKey
-	return changed
+	userIntegrations.AIModels, userIntegrations.AIAPIKey = models, apiKey
+	return changed, nil
 }
 
 func applyAISettingsForm(r *http.Request, settings *model.AISettings) error {

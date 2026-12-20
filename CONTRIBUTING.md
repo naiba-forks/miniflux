@@ -2,7 +2,7 @@
 
 MinifluxNg is a fork of [Miniflux](https://github.com/miniflux/v2). Contributions that belong to upstream (bug fixes, core improvements) should go to the upstream project first.
 
-Fork-specific contributions (AI summary, web scraper, Obscura JS rendering) are welcome here.
+Fork-specific contributions (AI summary, web scraper, Moli JS rendering) are welcome here.
 
 ## Development Setup
 
@@ -12,7 +12,7 @@ Fork-specific contributions (AI summary, web scraper, Obscura JS rendering) are 
 - **Go >= 1.26.4**
 - **PostgreSQL**
 - **Node.js >= 18** (for Defuddle content extraction in JS rendering)
-- **Obscura** binary (optional, for JS rendering tests)
+- [Moli](https://github.com/lexmount/moli) v1.1.32 (optional, for JS rendering tests)
 
 ### Getting Started
 
@@ -54,6 +54,11 @@ docker run --rm --name miniflux2-db -p 5432:5432 \
 ```bash
 make lint    # requires staticcheck and golangci-lint
 make test
+# With Moli and Defuddle installed
+MOLI_BINARY_PATH=/usr/bin/moli go test -tags moli ./internal/reader/headless
+# With TEST_DATABASE_URL pointing to a disposable PostgreSQL database
+MOLI_ENABLED=1 MOLI_ALLOW_PRIVATE_NETWORKS=1 MOLI_BINARY_PATH=/usr/bin/moli \
+  go test -tags moli -count=1 -run '^TestMoliWebScraperSubscription$' ./internal/api
 make integration-test
 make clean-integration-test
 ```

@@ -21,13 +21,13 @@ func TestBriefingSourceLimitsAndCacheKey(t *testing.T) {
 		sources[i] = airanking.BriefingArticle{ID: int64(i + 1), Title: strings.Repeat("题", 200), URL: "https://example.org/private", Previous: strings.Repeat("前", 401), Analysis: airanking.Analysis{Summary: strings.Repeat("后", 470)}}
 	}
 	for _, bad := range [][]airanking.BriefingArticle{nil, append(sources, airanking.BriefingArticle{})} {
-		if _, err := NewTopicBriefing(bad, "zh_CN", "provider", "model"); err == nil {
+		if _, err := NewTopicBriefing(bad, "zh_CN", "provider", testDeployments("model")); err == nil {
 			t.Fatalf("accepted %d sources", len(bad))
 		}
 	}
 	makeTopic := func(lang, models string) TopicBriefing {
 		t.Helper()
-		b, err := NewTopicBriefing(sources, lang, "provider", models)
+		b, err := NewTopicBriefing(sources, lang, "provider", testDeployments(models))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +86,7 @@ func TestBriefingCitationsAndUsage(t *testing.T) {
 				fmt.Fprintf(w, `{"choices":[{"message":{"content":%s}}],"usage":{"total_tokens":37}}`, content)
 			}))
 			defer server.Close()
-			client := NewClient(server.URL, "test", "current")
+			client := NewClient(server.URL, "test", testDeployments("current"))
 			points, tokens, err := client.GenerateBriefing(TopicBriefing{count: 2})
 			if (err == nil) != tc.valid || tokens != 37 {
 				t.Fatalf("points %v tokens %d err %v", points, tokens, err)

@@ -11,6 +11,7 @@ import (
 
 	"miniflux.app/v2/internal/airanking"
 	"miniflux.app/v2/internal/crypto"
+	"miniflux.app/v2/internal/model"
 )
 
 const MaxBriefingSources = 12
@@ -28,7 +29,7 @@ type TopicBriefing struct {
 	Key           string
 }
 
-func NewTopicBriefing(articles []airanking.BriefingArticle, language, provider, models string) (TopicBriefing, error) {
+func NewTopicBriefing(articles []airanking.BriefingArticle, language, provider string, models []model.AIModel) (TopicBriefing, error) {
 	if len(articles) == 0 || len(articles) > MaxBriefingSources {
 		return TopicBriefing{}, errors.New("invalid source count")
 	}
@@ -57,13 +58,23 @@ func NewTopicBriefing(articles []airanking.BriefingArticle, language, provider, 
 	return TopicBriefing{prompt, string(raw), len(articles), crypto.HashFromBytes(identity)}, nil
 }
 
+func (b TopicBriefing) task() chatTask {
+	return chatTask{system: b.system, user: b.input, outputTokens: 800, timeout: defaultClientTimeout}
+}
+
+// Fits excludes local rejections before reserving a billable briefing request.
+func (b TopicBriefing) Fits(deployment model.AIModel) bool {
+	_, err := b.task().request(deployment)
+	return err == nil
+}
+
 // One call per reservation. A fallback model needs its own reservation too.
 func (c *Client) GenerateBriefing(b TopicBriefing) ([]BriefingPoint, int, error) {
 	if len(c.models) != 1 || b.count < 1 {
 		return nil, 0, errors.New("one model and at least one source required")
 	}
 	var tokens int
-	text, err := c.chatWithUsage(c.models[0], b.system, b.input, defaultClientTimeout, &tokens)
+	text, err := c.chatWithUsage(c.models[0], b.task(), &tokens)
 	if err != nil {
 		return nil, tokens, err
 	}

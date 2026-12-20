@@ -26,7 +26,7 @@ func unreadPageHidden(store *storage.Storage, userID int64) bool {
 // page with the AI page. /unread itself stays reachable directly.
 func homePagePath(store *storage.Storage, basePath string, user *model.User) string {
 	if user.DefaultHomePage == "unread" && unreadPageHidden(store, user.ID) {
-		return basePath + "/ai-digest"
+		return basePath + "/ai-briefing"
 	}
 	return basePath + "/" + user.DefaultHomePage
 }

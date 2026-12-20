@@ -5,8 +5,12 @@ package api_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	miniflux "miniflux.app/v2/client"
@@ -512,5 +516,49 @@ func TestGetCategoryFeedsEndpoint(t *testing.T) {
 
 	if feeds[0].FeedURL != fixture.FeedURL {
 		t.Errorf(`Unexpected feed URL: got %q, want %q`, feeds[0].FeedURL, fixture.FeedURL)
+	}
+}
+
+func TestCrawlerKeepsRSSWhenSuccessfulResponseIsVerification(t *testing.T) {
+	t.Parallel()
+	c, _ := newRegularUser(t)
+	var articles atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/feed":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			fmt.Fprintf(w, `<rss version="2.0"><channel><title>News</title><link>http://%[1]s/</link><description>News</description>
+   <item><title>Blocked</title><link>http://%[1]s/blocked</link><description>Short RSS summary</description></item>
+   <item><title>Available</title><link>http://%[1]s/available</link><description>Preview</description></item>
+   </channel></rss>`, r.Host)
+		case "/blocked":
+			articles.Add(1)
+			io.WriteString(w, "<html><article><h1>Performing security verification</h1><p>This website uses a security service to protect against malicious bots.</p></article></html>")
+		case "/available":
+			articles.Add(1)
+			io.WriteString(w, "<html><article>Full story</article></html>")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	id, err := c.CreateFeed(&miniflux.FeedCreationRequest{FeedURL: server.URL + "/feed", Crawler: true, ScraperRules: "article"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.FeedEntries(id, nil)
+	if err != nil || len(result.Entries) != 2 || articles.Load() != 2 {
+		t.Fatalf("failed to fetch both articles: %v, fetches=%d", err, articles.Load())
+	}
+	want := map[string]string{"Blocked": "Short RSS summary", "Available": "Full story"}
+	for _, entry := range result.Entries {
+		expected, ok := want[entry.Title]
+		if !ok || !strings.Contains(entry.Content, expected) || strings.Contains(entry.Content, "verification") {
+			t.Errorf("unexpected content %q for %q", entry.Content, entry.Title)
+		}
+		delete(want, entry.Title)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing articles %v", want)
 	}
 }

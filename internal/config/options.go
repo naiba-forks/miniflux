@@ -518,24 +518,19 @@ func NewConfigOptions() *configOptions {
 				rawValue:        "0",
 				valueType:       boolType,
 			},
-			"OBSCURA_ALLOW_PRIVATE_NETWORKS": {
+			"MOLI_ALLOW_PRIVATE_NETWORKS": {
 				parsedBoolValue: false,
 				rawValue:        "0",
 				valueType:       boolType,
 			},
-			"OBSCURA_BINARY_PATH": {
-				parsedStringValue: "/usr/bin/obscura",
-				rawValue:          "/usr/bin/obscura",
+			"MOLI_BINARY_PATH": {
+				parsedStringValue: "/usr/bin/moli",
+				rawValue:          "/usr/bin/moli",
 				valueType:         stringType,
 			},
-			"OBSCURA_ENABLED": {
+			"MOLI_ENABLED": {
 				parsedBoolValue: false,
 				rawValue:        "0",
-				valueType:       boolType,
-			},
-			"OBSCURA_STEALTH": {
-				parsedBoolValue: true,
-				rawValue:        "1",
 				valueType:       boolType,
 			},
 
@@ -969,20 +964,16 @@ func (c *configOptions) MetricsUsername() string {
 	return c.options["METRICS_USERNAME"].parsedStringValue
 }
 
-func (c *configOptions) ObscuraAllowPrivateNetworks() bool {
-	return c.options["OBSCURA_ALLOW_PRIVATE_NETWORKS"].parsedBoolValue
+func (c *configOptions) MoliAllowPrivateNetworks() bool {
+	return c.options["MOLI_ALLOW_PRIVATE_NETWORKS"].parsedBoolValue
 }
 
-func (c *configOptions) ObscuraBinaryPath() string {
-	return c.options["OBSCURA_BINARY_PATH"].parsedStringValue
+func (c *configOptions) MoliBinaryPath() string {
+	return c.options["MOLI_BINARY_PATH"].parsedStringValue
 }
 
-func (c *configOptions) ObscuraEnabled() bool {
-	return c.options["OBSCURA_ENABLED"].parsedBoolValue
-}
-
-func (c *configOptions) ObscuraStealth() bool {
-	return c.options["OBSCURA_STEALTH"].parsedBoolValue
+func (c *configOptions) MoliEnabled() bool {
+	return c.options["MOLI_ENABLED"].parsedBoolValue
 }
 
 func (c *configOptions) Oauth2GroupClaim() string {

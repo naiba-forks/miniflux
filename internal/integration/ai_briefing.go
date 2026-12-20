@@ -11,6 +11,7 @@ import (
 
 	"miniflux.app/v2/internal/airanking"
 	"miniflux.app/v2/internal/integration/ai"
+	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/storage"
 )
 
@@ -91,18 +92,21 @@ func SummarizeBriefing(ctx context.Context, store *storage.Storage, userID int64
 	if err != nil {
 		return TopicResult{}, err
 	}
-	if !cfg.AIEnabled || cfg.AIProviderURL == "" || cfg.AIAPIKey == "" {
+	if !cfg.AIConfigured() {
 		return TopicResult{}, ErrBriefingProvider
 	}
-	topic, err := ai.NewTopicBriefing(sources, user.Language, cfg.AIProviderURL, cfg.AIModel)
+	topic, err := ai.NewTopicBriefing(sources, user.Language, cfg.AIProviderURL, cfg.AIModels)
 	if err != nil {
 		return TopicResult{}, err
 	}
-	for _, model := range ai.ParseModelList(cfg.AIModel) {
+	for _, deployment := range cfg.AIModels {
 		if err := ctx.Err(); err != nil {
 			return TopicResult{}, err
 		}
-		id, cached, err := store.ReserveBriefingGeneration(userID, topic.Key, model)
+		if !topic.Fits(deployment) {
+			continue
+		}
+		id, cached, err := store.ReserveAIGeneration(userID, topic.Key, deployment.Name, "briefing", len(sources), false)
 		if err != nil {
 			return TopicResult{}, err
 		}
@@ -111,7 +115,7 @@ func SummarizeBriefing(ctx context.Context, store *storage.Storage, userID int64
 			err := json.Unmarshal(cached, &result.Points)
 			return result, err
 		}
-		client := ai.NewClient(cfg.AIProviderURL, cfg.AIAPIKey, model)
+		client := ai.NewClient(cfg.AIProviderURL, cfg.AIAPIKey, []model.AIModel{deployment})
 		points, tokens, providerErr := client.GenerateBriefing(topic)
 		var raw []byte
 		if providerErr == nil {
