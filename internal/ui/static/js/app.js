@@ -1774,6 +1774,26 @@ function initializeAIRankingHandlers() {
         }).catch((error) => showToastNotification("read", error.message));
     });
 
+    onClick("button[data-ai-analyze-url]", async (event) => {
+        const button = event.target.closest("button");
+        if (button.disabled) return;
+        const details = button.closest("details");
+        const label = button.textContent;
+        button.disabled = true;
+        button.textContent = button.dataset.labelLoading;
+        try {
+            const result = await postAIJSON(button.dataset.aiAnalyzeUrl, {});
+            if (!result?.summary) throw new Error(button.dataset.labelError);
+            details.querySelector(".ai-compact-summary").textContent = result.summary;
+            details.querySelector("summary").textContent = button.dataset.labelSummary;
+            button.remove();
+        } catch {
+            button.disabled = false;
+            button.textContent = label;
+            showToastNotification("read", button.dataset.labelError);
+        }
+    });
+
     onClick("button[data-ai-cluster-split]", (event) => {
         const button = event.target;
         const entryID = parseInt(button.dataset.aiClusterSplit, 10);

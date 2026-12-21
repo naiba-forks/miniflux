@@ -175,6 +175,7 @@
         <p>{{ t "briefing.comparison" $r.Samples $r.SelectedOpens $r.BaselineOpens $r.Overlap }}</p>
         <h3>{{ t "briefing.analysis" }}</h3>
         <p>{{ t "briefing.coverage" $r.AnalyzedSources $r.LocalExcerpts $r.SavedCalls }}</p>
+        {{ if or $r.ScreeningCalls $r.ScreenedExcerpts $r.ScreeningAudits }}<p>{{ t "briefing.screening" $r.ScreeningCalls $r.ScreenedExcerpts $r.ScreeningAudits $r.AuditWatchMatches }}</p>{{ end }}
         <p>{{ t "briefing.calls" $r.AnalysisCalls $r.AnalysisFailures $r.AnalysisHits $r.AnalysisTokens }}</p>
         {{ if $r.HasTokenEstimate }}<p>{{ t "briefing.estimate" $r.EstimatedTokensSaved }}</p>{{ end }}
         <h3>{{ t "briefing.synthesis" }}</h3>

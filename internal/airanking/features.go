@@ -116,7 +116,7 @@ func BuildFeatures(input FeatureInput) []float64 {
 	}
 
 	if a.Excerpt {
-		// No model judged this article. A missing rating is not a zero.
+		// Excerpts have no full ratings. Never train on a screening score.
 		keepFeatures(x, "bias")
 	}
 

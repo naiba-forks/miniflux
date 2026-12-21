@@ -120,7 +120,7 @@ func (s *Storage) SaveLearnedInterestProfile(settings *model.AISettings, profile
 // SaveEntryAIResult stores the analysis, ranking decision, legacy summary
 // fields and the watch matches of an entry in one transaction. Frozen
 // entries keep their folded state and rank (the list must not jump while
-// the user reads it); only an explicit force refresh unfreezes them.
+// the user reads it); a new watch match takes precedence without unfreezing them.
 func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAnalysis, legacyScore int, watchMatches []model.AIWatchMatch, unfreeze bool) error {
 	analysisJSON, err := json.Marshal(result.Analysis)
 	if err != nil {
@@ -154,7 +154,7 @@ func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAna
 		return fmt.Errorf("store: unable to update AI summary for entry #%d: %v", entry.ID, err)
 	}
 
-	if _, err := tx.Exec(`
+	saved, err := tx.Exec(`
 		INSERT INTO entry_ai_analysis (entry_id, user_id, analysis, analysis_schema_version, llm_model, embedding,
 			embedding_model, embedding_dims, cluster_id, p_reject, rank_score, folded, fold_reasons, exploration,
 			model_version, analyzed_at, scored_at, pre_analysis_reject, initial_reject, initial_scored_at,
@@ -165,17 +165,26 @@ func (s *Storage) SaveEntryAIResult(entry *model.Entry, result *model.EntryAIAna
 			analysis=EXCLUDED.analysis, analysis_schema_version=EXCLUDED.analysis_schema_version,
 			llm_model=EXCLUDED.llm_model, embedding=EXCLUDED.embedding, embedding_model=EXCLUDED.embedding_model,
 			embedding_dims=EXCLUDED.embedding_dims, cluster_id=EXCLUDED.cluster_id, analyzed_at=now(),
-			p_reject=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 THEN EXCLUDED.p_reject ELSE entry_ai_analysis.p_reject END,
-			rank_score=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 THEN EXCLUDED.rank_score ELSE entry_ai_analysis.rank_score END,
-			folded=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 THEN EXCLUDED.folded ELSE entry_ai_analysis.folded END,
-			fold_reasons=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 THEN EXCLUDED.fold_reasons ELSE entry_ai_analysis.fold_reasons END,
-			exploration=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 THEN EXCLUDED.exploration ELSE entry_ai_analysis.exploration END,
+			p_reject=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 OR $18 THEN EXCLUDED.p_reject ELSE entry_ai_analysis.p_reject END,
+			rank_score=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 OR $18 THEN EXCLUDED.rank_score ELSE entry_ai_analysis.rank_score END,
+			folded=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 OR $18 THEN EXCLUDED.folded ELSE entry_ai_analysis.folded END,
+			fold_reasons=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 OR $18 THEN EXCLUDED.fold_reasons ELSE entry_ai_analysis.fold_reasons END,
+			exploration=CASE WHEN entry_ai_analysis.frozen_at IS NULL OR $16 OR $18 THEN EXCLUDED.exploration ELSE entry_ai_analysis.exploration END,
 			model_version=EXCLUDED.model_version, scored_at=now(),
 			frozen_at=CASE WHEN $16 THEN NULL ELSE entry_ai_analysis.frozen_at END
+		-- An excerpt never replaces an existing result, including a
+		-- concurrent manual analysis that completed during screening.
+		WHERE EXCLUDED.analysis->>'excerpt' IS DISTINCT FROM 'true'
 	`, entry.ID, entry.UserID, analysisJSON, airanking.AnalysisSchemaVersion, result.LLMModel, embedding,
 		result.EmbeddingModel, len(result.Embedding), result.ClusterID, result.PReject, result.RankScore, result.Folded,
-		reasonsJSON, result.Exploration, result.ModelVersion, unfreeze, result.PreAnalysisReject, len(watchMatches) > 0, result.WatchesEnabled); err != nil {
+		reasonsJSON, result.Exploration, result.ModelVersion, unfreeze, result.PreAnalysisReject, len(watchMatches) > 0, result.WatchesEnabled)
+	if err != nil {
 		return fmt.Errorf("store: unable to save AI analysis for entry #%d: %v", entry.ID, err)
+	}
+
+	if n, err := saved.RowsAffected(); err != nil || n == 0 {
+		// The deferred rollback also preserves the existing legacy summary.
+		return err
 	}
 
 	// A re-analysis replaces the previous matches of the entry.
@@ -301,6 +310,8 @@ func (s *Storage) UpdateEntryAIDecisions(userID, modelVersion int64, decisions m
 				fold_reasons=COALESCE(d.reasons,'[]'::jsonb), exploration=d.exploration, model_version=$2, scored_at=now()
 			FROM decisions d WHERE a.user_id=$3 AND a.entry_id=d.entry_id AND a.frozen_at IS NULL
 				AND a.model_version <= $2
+				-- A manual upgrade can finish while a rescore is pending.
+				AND (d.reasons->0->>'feature' IS DISTINCT FROM 'screening' OR a.analysis->>'excerpt'='true')
 				AND NOT EXISTS (SELECT 1 FROM entry_ai_watch_matches m WHERE m.entry_id=a.entry_id)
 			RETURNING a.entry_id, d.score
 		)
@@ -554,7 +565,9 @@ func (s *Storage) AIEntryTrainingRows(userID int64, entryIDs []int64, embeddingM
 // given model, used to find the event cluster of a new entry.
 func (s *Storage) AIClusterCandidates(userID int64, embeddingModel string, since time.Time) ([]airanking.ClusterCandidate, error) {
 	rows, err := s.db.Query(`
-		SELECT a.entry_id, COALESCE(a.cluster_id, 0), a.embedding, e.published_at
+		SELECT a.entry_id, COALESCE(a.cluster_id, 0), a.embedding, e.published_at,
+			EXISTS (SELECT 1 FROM entry_ai_watch_matches m JOIN ai_watches w ON w.id=m.watch_id
+				WHERE m.entry_id=a.entry_id AND m.user_id=a.user_id AND w.enabled)
 		FROM entry_ai_analysis a JOIN entries e ON e.id=a.entry_id
 		WHERE a.user_id=$1 AND a.embedding_model=$2 AND a.embedding IS NOT NULL AND e.published_at >= $3
 	`, userID, embeddingModel, since)
@@ -566,7 +579,7 @@ func (s *Storage) AIClusterCandidates(userID int64, embeddingModel string, since
 	for rows.Next() {
 		var candidate airanking.ClusterCandidate
 		var embedding []byte
-		if err := rows.Scan(&candidate.EntryID, &candidate.ClusterID, &embedding, &candidate.PublishedAt); err != nil {
+		if err := rows.Scan(&candidate.EntryID, &candidate.ClusterID, &embedding, &candidate.PublishedAt, &candidate.WatchMatch); err != nil {
 			return nil, err
 		}
 		if candidate.Vector, err = airanking.DecodeEmbedding(embedding); err != nil {

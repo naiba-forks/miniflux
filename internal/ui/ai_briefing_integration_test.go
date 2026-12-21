@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -22,6 +24,7 @@ import (
 	"miniflux.app/v2/internal/airanking"
 	"miniflux.app/v2/internal/database"
 	"miniflux.app/v2/internal/http/server/servertest"
+	"miniflux.app/v2/internal/integration"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/storage"
 )
@@ -604,4 +607,147 @@ func TestBriefingBatchBoundariesAndRetention(t *testing.T) {
 		}
 	}
 	t.Fatal("new arrival marked read")
+}
+
+func TestFoldedReviewAnalyzeExcerpt(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	c := login(t, f)
+	uid := f.User.ID
+	cfg, err := f.Store.Integration(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := f.Store.AISettings(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.EmbeddingURL = ""
+	if err := f.Store.UpdateAISettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	var entries model.Entries
+	for i := range 9 {
+		e := model.NewEntry()
+		e.Title, e.Content, e.Date = fmt.Sprintf("Brief note %d", i), "<p>Original text</p>", time.Now()
+		e.Hash = fmt.Sprintf("review-note-%d", i)
+		e.URL = "https://example.org/" + e.Hash
+		if inserted, err := f.Store.InsertEntryForFeed(uid, f.FeedID, e); !inserted || err != nil {
+			t.Fatalf("insert note %d: %v", i, err)
+		}
+		entries = append(entries, e)
+	}
+	integration.SummarizeEntries(f.Store, entries, cfg, "en_US")
+	usage := func() storage.BriefingReport {
+		t.Helper()
+		report, err := f.Store.BriefingReport(uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+	before := usage()
+	path := fmt.Sprintf("/ai-folded/%d/analyze", entries[0].ID)
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(c.get("/ai-folded")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := doc.Find(fmt.Sprintf(`[data-ai-folded-id="%d"]`, entries[0].ID))
+	if doc.Find("[data-ai-analyze-url]").Length() != 9 || row.Find("details summary").Text() != "Source excerpt" ||
+		row.Find("details .ai-compact-summary").Text() != "Original text" ||
+		row.Find("details button").AttrOr("data-ai-analyze-url", "") != path ||
+		row.Find("details button").Text() != "Generate AI summary" ||
+		!strings.Contains(row.Find(".ai-compact-meta").Text(), "AI screening of title and excerpt") ||
+		row.Find("[data-ai-unfold]").Length() != 1 {
+		t.Fatalf("incorrect review row: %s", row.Text())
+	}
+	if !strings.Contains(c.get("/ai-briefing"), "Screening included in totals · Requests 1 · Excerpts 9 · Spot checks 0 · Watch matches found 0") {
+		t.Fatal("screening missing from the usage report")
+	}
+	other := login(t, servertest.NewAIFixture(t))
+	if status, _ := other.postJSON(path, nil); status != http.StatusNotFound {
+		t.Fatalf("cross-user access: %d", status)
+	}
+	for _, id := range []int64{0, -1, f.ID("Broken article")} {
+		if status, _ := c.postJSON(fmt.Sprintf("/ai-folded/%d/analyze", id), nil); status != http.StatusNotFound {
+			t.Fatalf("expected 404 for entry %d, got %d", id, status)
+		}
+	}
+	if after := usage(); after.AnalysisCalls != before.AnalysisCalls || after.AnalysisHits != before.AnalysisHits || after.ScreenedExcerpts != 9 {
+		t.Fatalf("review or invalid requests generated summaries: %+v", after)
+	}
+	// Two tabs request the same excerpt while the provider is answering.
+	target, err := url.Parse(cfg.AIProviderURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) != 1 {
+			http.Error(w, "unexpected provider request", http.StatusInternalServerError)
+			return
+		}
+		close(started)
+		<-release
+		proxy.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	cfg.AIProviderURL = server.URL
+	if err := f.Store.UpdateIntegration(cfg); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		status int
+		body   string
+	}
+	generate := func() result {
+		status, body := c.postJSON(path, map[string]any{})
+		return result{status, body}
+	}
+	done := make(chan result, 1)
+	go func() { done <- generate() }()
+	select {
+	case <-started:
+	case reply := <-done:
+		close(release)
+		t.Fatalf("provider was not called: %+v", reply)
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("provider timed out")
+	}
+	second := generate()
+	close(release)
+	first := <-done
+	var summary struct{ Summary string }
+	if second.status != http.StatusConflict || first.status != http.StatusOK || json.Unmarshal([]byte(first.body), &summary) != nil || summary.Summary != "Summary of Brief note 0" {
+		t.Fatalf("concurrent responses: %+v %+v", first, second)
+	}
+	if retry := generate(); retry != first || calls.Load() != 1 {
+		t.Fatalf("retry: %+v provider calls %d", retry, calls.Load())
+	}
+	if after := usage(); after.AnalysisCalls != before.AnalysisCalls+1 || after.AnalysisHits != before.AnalysisHits || after.ScreenedExcerpts != 8 {
+		t.Fatalf("unexpected generation usage: %+v", after)
+	}
+	if page := c.get("/ai-folded"); strings.Contains(page, path) || strings.Count(page, "data-ai-analyze-url=") != 8 {
+		t.Fatal("completed article still offers generation or another button was removed")
+	}
+	e, err := f.Store.NewEntryQueryBuilder(uid).WithEntryIDs(entries[0].ID).GetEntry()
+	if err != nil || e == nil || e.Status != model.EntryStatusUnread || e.AISummary != summary.Summary {
+		t.Fatalf("wrong read state or summary: %+v %v", e, err)
+	}
+	if events, err := f.Store.AIFeedbackEvents(uid, time.Time{}); err != nil || len(events) != 0 {
+		t.Fatalf("review generated feedback: %+v %v", events, err)
+	}
+	next := fmt.Sprintf("/ai-folded/%d/analyze", entries[1].ID)
+	if status, body := c.postJSON(next, nil); status != http.StatusBadGateway || strings.Contains(body, "unexpected provider request") || !strings.Contains(c.get("/ai-folded"), next) || usage().ScreenedExcerpts != 8 {
+		t.Fatalf("failed upgrade lost excerpt or exposed provider error: %d %s", status, body)
+	}
+	cfg.AIEnabled = false
+	if err := f.Store.UpdateIntegration(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := c.postJSON(next, nil); status != http.StatusForbidden || calls.Load() != 2 {
+		t.Fatalf("disabled AI accepted request: %d, calls %d", status, calls.Load())
+	}
 }

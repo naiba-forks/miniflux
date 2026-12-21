@@ -36,7 +36,7 @@ func TestParseAnalysisToleratesCommonModelFormatting(t *testing.T) {
 	}
 	for name, content := range tests {
 		t.Run(name, func(t *testing.T) {
-			analysis, err := parseAnalysis(content)
+			analysis, err := parseAnalysis(content, false)
 			if err != nil {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
@@ -60,14 +60,14 @@ func TestParseAnalysisRejectsMissingRequiredKeys(t *testing.T) {
 		}
 		delete(payload, key)
 		encoded, _ := json.Marshal(payload)
-		if _, err := parseAnalysis(string(encoded)); err == nil || !strings.Contains(err.Error(), key) {
+		if _, err := parseAnalysis(string(encoded), false); err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("missing %s must fail with its name, got %v", key, err)
 		}
 	}
-	if _, err := parseAnalysis(strings.Replace(validAnalysisJSON, `"news"`, `"gossip"`, 1)); err == nil {
+	if _, err := parseAnalysis(strings.Replace(validAnalysisJSON, `"news"`, `"gossip"`, 1), false); err == nil {
 		t.Error("invalid content_type must fail")
 	}
-	if _, err := parseAnalysis(strings.Repeat("x", maxModelJSONLength+1)); err == nil {
+	if _, err := parseAnalysis(strings.Repeat("x", maxModelJSONLength+1), false); err == nil {
 		t.Error("oversized response must fail")
 	}
 }
@@ -75,7 +75,7 @@ func TestParseAnalysisRejectsMissingRequiredKeys(t *testing.T) {
 func TestParseAnalysisAcceptsStringNumbersAndWatchMatches(t *testing.T) {
 	content := strings.Replace(validAnalysisJSON, `"clickbait":0`, `"clickbait":"2"`, 1)
 	content = strings.Replace(content, `"watch_matches":[]`, `"watch_matches":[{"id":3,"reason":"Tokyo, 2 GB, 25 USD per year"}]`, 1)
-	analysis, err := parseAnalysis(content)
+	analysis, err := parseAnalysis(content, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestParseAnalysisAcceptsStringNumbersAndWatchMatches(t *testing.T) {
 		t.Fatalf("unexpected analysis %+v", analysis)
 	}
 	// watch_matches is optional: an analysis without it is still valid.
-	if analysis, err := parseAnalysis(validAnalysisJSON); err != nil || len(analysis.WatchMatches) != 0 {
+	if analysis, err := parseAnalysis(strings.Replace(validAnalysisJSON, `,"watch_matches":[]`, "", 1), false); err != nil || len(analysis.WatchMatches) != 0 {
 		t.Fatalf("missing watch_matches must mean no match: %+v %v", analysis, err)
 	}
 }
@@ -367,7 +367,7 @@ func TestInterestProfileAdditionsParsesNewLinesOnly(t *testing.T) {
 
 func TestWatchMatchesAcceptQuotedIDsWithoutLosingPrecision(t *testing.T) {
 	content := strings.Replace(validAnalysisJSON, `"watch_matches":[]`, `"watch_matches":[{"id":"9007199254740993","reason":"matches"},{"id":2,"reason":"also matches"}]`, 1)
-	a, err := parseAnalysis(content)
+	a, err := parseAnalysis(content, true)
 	if err != nil || len(a.WatchMatches) != 2 || a.WatchMatches[0].WatchID != 9007199254740993 || a.WatchMatches[1].WatchID != 2 {
 		t.Fatalf("quoted watch lost: %+v %v", a, err)
 	}

@@ -90,8 +90,9 @@ func newFakeLLM(t *testing.T) *httptest.Server {
 		answer := fakeLLMAnalysis(title, watches)
 		var batch struct {
 			Sources []struct {
-				Number int
-				Title  string
+				Number  int
+				Title   string
+				Excerpt string
 			}
 			Previous string
 		}
@@ -112,6 +113,20 @@ func newFakeLLM(t *testing.T) *httptest.Server {
 				} else if len(batch.Sources) > 1 {
 					response["event"] = map[string]any{"text": "Two reports confirm a rate increase", "sources": []int{1, 2}}
 				}
+			}
+			if batch.Sources[0].Excerpt != "" {
+				var decisions []map[string]any
+				for _, source := range batch.Sources {
+					if strings.HasPrefix(source.Title, "Omitted decision") {
+						continue
+					}
+					decisions = append(decisions, map[string]any{
+						"source": source.Number, "reject": 95,
+						"watch": len(watches) > 0 && strings.Contains(source.Title, "VPS"),
+						"full":  strings.HasPrefix(source.Title, "Detailed"),
+					})
+				}
+				response = map[string]any{"decisions": decisions}
 			}
 			encoded, _ := json.Marshal(response)
 			answer = string(encoded)

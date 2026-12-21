@@ -5,6 +5,7 @@ package integration
 
 import (
 	"errors"
+	"slices"
 	"sort"
 
 	"miniflux.app/v2/internal/airanking"
@@ -13,14 +14,17 @@ import (
 )
 
 type analysisSource struct {
-	entry     *model.Entry
-	input     ai.AnalysisInput
-	fact      airanking.EntryFacts
-	before    airanking.FeatureInput
-	preReject *float64
-	local     *airanking.Decision
-	match     airanking.ClusterCandidate
-	excluded  map[int64]bool
+	entry           *model.Entry
+	input           ai.AnalysisInput
+	fact            airanking.EntryFacts
+	before          airanking.FeatureInput
+	preReject       *float64
+	excerptDecision *airanking.Decision
+	prioritizeFull  bool
+	screeningReject int
+	screeningModel  string
+	match           airanking.ClusterCandidate
+	excluded        map[int64]bool
 }
 
 func sameStory(a, b *analysisSource, threshold float64) bool {
@@ -36,7 +40,7 @@ func sameStory(a, b *analysisSource, threshold float64) bool {
 
 // Form event groups before packing unrelated articles. Never chain a
 // sequence of weak similarities into a single story.
-func planAnalysis(sources []*analysisSource, threshold float64) [][]*analysisSource {
+func groupRelatedSources(sources []*analysisSource, threshold float64) ([][]*analysisSource, []*analysisSource) {
 	sort.SliceStable(sources, func(i, j int) bool {
 		a, b := sources[i].entry, sources[j].entry
 		if a.Date.Equal(b.Date) {
@@ -49,9 +53,6 @@ func planAnalysis(sources []*analysisSource, threshold float64) [][]*analysisSou
 	for _, s := range sources {
 		found := false
 		for i, group := range events {
-			if len(group) >= ai.MaxAnalysisSources {
-				continue
-			}
 			compatible := true
 			for _, member := range group {
 				if !sameStory(member, s, threshold) {
@@ -71,21 +72,39 @@ func planAnalysis(sources []*analysisSource, threshold float64) [][]*analysisSou
 	}
 	for _, group := range events {
 		s := group[0]
-		if len(group) > 1 || s.match.EntryID != 0 || s.local != nil {
-			if len(group) > 1 {
-				for _, item := range group {
-					item.local = nil
-				}
+		// Split after grouping. Even the last article of a large event
+		// must bypass screening when it occupies a batch on its own.
+		if len(group) > 1 || s.match.EntryID != 0 {
+			for _, item := range group {
+				item.excerptDecision = nil
 			}
+			for batch := range slices.Chunk(group, ai.MaxAnalysisSources) {
+				groups = append(groups, batch)
+			}
+		} else if s.excerptDecision != nil {
 			groups = append(groups, group)
 		} else {
 			independent = append(independent, s)
 		}
 	}
-	for len(independent) > 0 {
-		n := min(ai.MaxAnalysisSources, len(independent))
-		groups = append(groups, independent[:n])
-		independent = independent[n:]
+	return groups, independent
+}
+
+// Repack survivors after screening so a sparse batch does not cost one
+// full analysis request per article. Each excerpt is persisted on its own.
+func packAnalysisGroups(groups [][]*analysisSource, independent []*analysisSource) [][]*analysisSource {
+	full := make([]*analysisSource, 0, len(independent))
+	for _, s := range independent {
+		if s.excerptDecision != nil {
+			groups = append(groups, []*analysisSource{s})
+		} else {
+			full = append(full, s)
+		}
+	}
+	for len(full) > 0 {
+		n := min(ai.MaxAnalysisSources, len(full))
+		groups = append(groups, full[:n])
+		full = full[n:]
 	}
 	return groups
 }
@@ -93,9 +112,9 @@ func planAnalysis(sources []*analysisSource, threshold float64) [][]*analysisSou
 func (p *aiEntryProcessor) processGroup(group []*analysisSource, stop func() bool, finish func(*model.Entry, error) error) error {
 	first := group[0]
 	setAIProcessingCurrentEntry(p.userID, first.entry.ID, first.entry.Title)
-	if first.local != nil {
+	if first.excerptDecision != nil {
 		a := &airanking.Analysis{Excerpt: true, Summary: ai.SourceExcerpt(first.input.Title, first.input.Content), ContentType: airanking.ContentTypeOther}
-		return finish(first.entry, p.persist(first, a, ""))
+		return finish(first.entry, p.persist(first, a, first.screeningModel))
 	}
 	inputs := make([]ai.AnalysisInput, len(group))
 	for i, s := range group {

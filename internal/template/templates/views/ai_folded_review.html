@@ -51,8 +51,15 @@
             </div>
             {{ with $insight }}{{ if .Analysis.Summary }}
             <details class="ai-folded-review-summary">
-                <summary>{{ t "ai.folded_review_show_summary" }}</summary>
-                <p class="ai-compact-summary">{{ if .Analysis.Excerpt }}<strong>{{ t "briefing.excerpt" }}</strong> · {{ end }}{{ .Analysis.Summary }}</p>
+                <summary>{{ if .Analysis.Excerpt }}{{ t "briefing.excerpt" }}{{ else }}{{ t "ai.folded_review_show_summary" }}{{ end }}</summary>
+                <p class="ai-compact-summary" aria-live="polite">{{ .Analysis.Summary }}</p>
+                {{ if and .Analysis.Excerpt $.showAIDigest }}
+                <button type="button" class="item-ai-inline-action"
+                    data-ai-analyze-url="{{ routePath "/ai-folded/%d/analyze" .EntryID }}"
+                    data-label-loading="{{ t "page.ai_digest.generating_summary" }}"
+                    data-label-summary="{{ t "ai.folded_review_show_summary" }}"
+                    data-label-error="{{ t "briefing.error" }}">{{ t "ai.generate_summary" }}</button>
+                {{ end }}
             </details>
             {{ end }}{{ end }}
             {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry "aiInsight" $insight }}

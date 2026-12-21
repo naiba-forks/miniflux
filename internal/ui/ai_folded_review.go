@@ -4,11 +4,13 @@
 package ui // import "miniflux.app/v2/internal/ui"
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
 	"miniflux.app/v2/internal/http/request"
 	"miniflux.app/v2/internal/http/response"
+	"miniflux.app/v2/internal/integration"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/storage"
 	"miniflux.app/v2/internal/ui/view"
@@ -127,4 +129,61 @@ func (h *handler) showAIFoldedReviewPage(w http.ResponseWriter, r *http.Request)
 	view.Set("countAIDigest", navMetadata.CountAIDigest)
 	view.Set("hasSaveEntry", navMetadata.HasSaveEntry)
 	view.HTML(w, r, "ai_folded_review")
+}
+
+// analyzeAIExcerpt upgrades an existing excerpt without recording a read or
+// a preference. Retrying after a successful generation reuses its summary.
+func (h *handler) analyzeAIExcerpt(w http.ResponseWriter, r *http.Request) {
+	userID := request.UserID(r)
+	entryID := request.RouteInt64Param(r, "entryID")
+	if entryID <= 0 {
+		response.JSONNotFound(w, r)
+		return
+	}
+	cfg, err := h.store.Integration(userID)
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
+	if !cfg.AIConfigured() {
+		response.JSONForbidden(w, r)
+		return
+	}
+	rows, err := h.store.EntryAIAnalyses(userID, []int64{entryID})
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
+	row := rows[entryID]
+	if row == nil {
+		response.JSONNotFound(w, r)
+		return
+	}
+	if !row.Analysis.Excerpt {
+		response.JSON(w, r, map[string]string{"summary": row.Analysis.Summary})
+		return
+	}
+	entry, err := h.store.NewEntryQueryBuilder(userID).WithEntryIDs(entryID).GetEntry()
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
+	if entry == nil {
+		response.JSONNotFound(w, r)
+		return
+	}
+	user, err := h.store.UserByID(userID)
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
+	err = integration.AnalyzeEntryNow(h.store, cfg, user.Language, entry)
+	switch {
+	case errors.Is(err, storage.ErrBriefingBusy):
+		http.Error(w, "busy", http.StatusConflict)
+	case err != nil:
+		http.Error(w, "unavailable", http.StatusBadGateway)
+	default:
+		response.JSON(w, r, map[string]string{"summary": entry.AISummary})
+	}
 }

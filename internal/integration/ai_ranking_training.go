@@ -164,7 +164,15 @@ func rescoreUnfrozenEntries(store *storage.Storage, userID int64, settings *mode
 		if len(watchMatches[id]) > 0 {
 			continue
 		}
-		input, _ := stats.FeatureInputFor(entryFactsFromRow(row))
+		input, examples := stats.FeatureInputFor(entryFactsFromRow(row))
+		// A short screening has no full quality ratings to rescore. Keep
+		// its decision unless the threshold or positive evidence changed.
+		if row.Analysis.Excerpt && row.Analysis.ScreeningReject > 0 && !hasPositiveNeighbor(examples) {
+			if d := screeningDecision(row.Analysis.ScreeningReject, settings.FoldThreshold); d != nil {
+				decisions[id] = *d
+				continue
+			}
+		}
 		ranker, features := m, airanking.BuildFeatures(input)
 		if row.Analysis.Excerpt && m.PreAnalysis != nil {
 			ranker, features = m.PreAnalysis, airanking.PreAnalysisFeatures(features)

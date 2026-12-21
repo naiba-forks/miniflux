@@ -14,6 +14,7 @@ import (
 )
 
 const MaxAnalysisSources = 4
+const sourceExcerptLength = 240
 
 // ErrSplitSources permits smaller requests only for capacity or schema
 // mismatches. Never multiply a provider outage into per-article retries.
@@ -31,7 +32,7 @@ func SourceExcerpt(title, content string) string {
 	if text == "" {
 		text = title
 	}
-	return truncateContent(text, 240)
+	return truncateContent(text, sourceExcerptLength)
 }
 
 // AnalyzeSources shares instructions across articles. Only an actual event
@@ -130,13 +131,12 @@ func parseSourceAnalysis(text string, count int, event, watches bool) (SourceAna
 		articles := make([]*airanking.Analysis, count)
 		for _, raw := range payload.Articles {
 			var ref struct {
-				Source  int               `json:"source"`
-				Watches []json.RawMessage `json:"watch_matches"`
+				Source int `json:"source"`
 			}
-			if json.Unmarshal(raw, &ref) != nil || ref.Source < 1 || ref.Source > count || articles[ref.Source-1] != nil || (watches && ref.Watches == nil) {
-				return errors.New("invalid article reference or missing watch evaluation")
+			if json.Unmarshal(raw, &ref) != nil || ref.Source < 1 || ref.Source > count || articles[ref.Source-1] != nil {
+				return errors.New("invalid article reference")
 			}
-			a, err := decodeAnalysis(strings.NewReader(string(raw)))
+			a, err := decodeAnalysis(strings.NewReader(string(raw)), watches)
 			if err != nil {
 				return err
 			}

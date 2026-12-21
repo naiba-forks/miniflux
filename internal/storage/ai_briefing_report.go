@@ -71,6 +71,7 @@ func (s *Storage) FinishBriefingGeneration(userID, id int64, result []byte, toke
 }
 
 type BriefingReport struct {
+	ScreeningCalls, ScreenedExcerpts, ScreeningAudits, AuditWatchMatches                          int
 	AnalysisCalls, AnalysisFailures, AnalysisTokens, AnalysisHits, AnalyzedSources, LocalExcerpts int
 	OtherCalls, OtherFailures, OtherTokens, OtherHits                                             int
 	HasTokenEstimate                                                                              bool
@@ -120,25 +121,37 @@ func (s *Storage) BriefingReport(userID int64) (BriefingReport, error) {
 	var meanSingle float64
 	var unreported int
 	err = s.db.QueryRow(`SELECT
-		count(*) FILTER(WHERE kind IN ('article','batch','event')),
-		count(*) FILTER(WHERE kind IN ('article','batch','event') AND finished_at IS NOT NULL AND result IS NULL),
-		COALESCE(sum(tokens) FILTER(WHERE kind IN ('article','batch','event')),0),
-		COALESCE(sum(hits) FILTER(WHERE kind IN ('article','batch','event')),0),
+		count(*) FILTER(WHERE kind IN ('article','batch','event','screening')),
+		count(*) FILTER(WHERE kind IN ('article','batch','event','screening') AND finished_at IS NOT NULL AND result IS NULL),
+		COALESCE(sum(tokens) FILTER(WHERE kind IN ('article','batch','event','screening')),0),
+		COALESCE(sum(hits) FILTER(WHERE kind IN ('article','batch','event','screening')),0),
 		COALESCE(sum(sources::bigint*(1+hits)) FILTER(WHERE kind IN ('article','batch','event') AND result IS NOT NULL),0),
 		COALESCE(avg(tokens) FILTER(WHERE kind='article' AND result IS NOT NULL AND tokens>0),0),
-		count(*) FILTER(WHERE kind IN ('article','batch','event') AND (finished_at IS NULL OR tokens=0)),
+		count(*) FILTER(WHERE kind IN ('article','batch','event','screening') AND (finished_at IS NULL OR tokens=0)),
 		count(*) FILTER(WHERE kind IN ('profile','page')),
 		count(*) FILTER(WHERE kind IN ('profile','page') AND finished_at IS NOT NULL AND result IS NULL),
 		COALESCE(sum(tokens) FILTER(WHERE kind IN ('profile','page')),0),
 		COALESCE(sum(hits) FILTER(WHERE kind IN ('profile','page')),0),
-		(SELECT count(*) FROM entry_ai_analysis WHERE user_id=$1 AND analyzed_at>now()-interval '14 days' AND analysis->>'excerpt'='true')
+		count(*) FILTER(WHERE kind='screening')
 		FROM ai_briefing_generations WHERE user_id=$1 AND started_at>now()-interval '14 days'`, userID).
 		Scan(&report.AnalysisCalls, &report.AnalysisFailures, &report.AnalysisTokens, &report.AnalysisHits,
-			&report.AnalyzedSources, &meanSingle, &unreported, &report.OtherCalls, &report.OtherFailures, &report.OtherTokens, &report.OtherHits, &report.LocalExcerpts)
+			&report.AnalyzedSources, &meanSingle, &unreported, &report.OtherCalls, &report.OtherFailures, &report.OtherTokens, &report.OtherHits, &report.ScreeningCalls)
 	if err != nil {
 		return report, err
 	}
-	total := report.AnalyzedSources + report.LocalExcerpts
+	// Count each article once. A screening followed by full analysis
+	// contributes only the full analysis to source coverage.
+	err = s.db.QueryRow(`SELECT
+        count(*) FILTER(WHERE analysis->>'excerpt'='true' AND NOT (analysis ? 'screening_reject')),
+        count(*) FILTER(WHERE analysis->>'excerpt'='true' AND analysis ? 'screening_reject'),
+        count(*) FILTER(WHERE analysis->>'excerpt' IS DISTINCT FROM 'true' AND analysis ? 'screening_reject'),
+        count(*) FILTER(WHERE analysis ? 'screening_reject' AND initial_watch_match)
+        FROM entry_ai_analysis WHERE user_id=$1 AND analyzed_at>now()-interval '14 days'`, userID).
+		Scan(&report.LocalExcerpts, &report.ScreenedExcerpts, &report.ScreeningAudits, &report.AuditWatchMatches)
+	if err != nil {
+		return report, err
+	}
+	total := report.AnalyzedSources + report.LocalExcerpts + report.ScreenedExcerpts
 	report.SavedCalls = total - report.AnalysisCalls
 	if meanSingle > 0 && unreported == 0 {
 		report.HasTokenEstimate = true

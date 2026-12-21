@@ -142,6 +142,7 @@ func insertNeighbor(best []LabeledNeighbor, count int, n LabeledNeighbor) int {
 
 // ClusterCandidate is a recent article that a new article may join.
 type ClusterCandidate struct {
+	WatchMatch  bool
 	EntryID     int64
 	ClusterID   int64
 	Vector      []float32

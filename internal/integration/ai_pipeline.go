@@ -217,29 +217,37 @@ func (p *aiEntryProcessor) prepare(entry *model.Entry) (*analysisSource, error) 
 		preReject = &score
 	}
 
-	source := &analysisSource{entry: entry, fact: fact, before: before, preReject: preReject, input: ai.AnalysisInput{
-		Title:                  entry.Title,
-		Content:                content,
-		Language:               p.language,
-		InterestProfile:        p.settings.InterestProfile,
-		LearnedInterestProfile: activeLearnedProfile(p.settings, time.Now()),
-		Examples:               analysisExamples(examples),
-		Watches:                p.analysisWatches(),
-	}}
+	source := &analysisSource{
+		entry: entry, fact: fact, before: before, preReject: preReject,
+		prioritizeFull: hasPositiveNeighbor(examples) || (preReject != nil && *preReject <= aiHighValueMaxReject),
+		input: ai.AnalysisInput{
+			Title:                  entry.Title,
+			Content:                content,
+			Language:               p.language,
+			InterestProfile:        p.settings.InterestProfile,
+			LearnedInterestProfile: activeLearnedProfile(p.settings, time.Now()),
+			Examples:               analysisExamples(examples),
+			Watches:                p.analysisWatches(),
+		},
+	}
 	if len(vector) > 0 {
 		excluded, err := p.store.SplitClusterIDs(p.userID, entry.ID)
 		if err != nil {
 			return nil, err
 		}
 		source.excluded = excluded
-		source.match = p.closestReport(entry.ID, vector, excluded)
+		var nearWatch bool
+		source.match, nearWatch = p.closestReport(entry.ID, vector, excluded)
+		source.prioritizeFull = source.prioritizeFull || nearWatch
 	}
-	if preReject != nil && !p.unfreeze && !entry.Starred && !p.settings.PushHighValueEnabled && len(p.watches) == 0 &&
+	if preReject != nil && !source.prioritizeFull && !p.unfreeze && !entry.Starred && !p.settings.PushHighValueEnabled && len(p.watches) == 0 &&
 		source.match.EntryID == 0 && airanking.CanUseExcerpt(*preReject, p.settings.FoldThreshold, examples) {
 		features := airanking.PreAnalysisFeatures(airanking.BuildFeatures(before))
 		decision := airanking.Decide(p.ranking.PreAnalysis, airanking.DecisionInput{EntryID: entry.ID, Features: features, Quality: .5, FoldThreshold: p.settings.FoldThreshold, ExplorationAllowed: p.explorationsLeft > 0})
-		if decision.Folded && ai.SourceExcerpt(entry.Title, content) != "" {
-			source.local = &decision
+		if decision.Exploration {
+			source.prioritizeFull = true
+		} else if decision.Folded && ai.SourceExcerpt(entry.Title, content) != "" {
+			source.excerptDecision = &decision
 		}
 	}
 	return source, nil
@@ -250,6 +258,7 @@ func (p *aiEntryProcessor) persist(source *analysisSource, analysis *airanking.A
 	entry, fact, before, preReject := source.entry, source.fact, source.before, source.preReject
 	vector := fact.Vector
 	var err error
+	analysis.ScreeningReject = source.screeningReject
 	fact.Analysis = *analysis
 
 	var clusterID int64
@@ -270,9 +279,9 @@ func (p *aiEntryProcessor) persist(source *analysisSource, analysis *airanking.A
 		FoldThreshold:      p.settings.FoldThreshold,
 		ExplorationAllowed: p.explorationsLeft > 0 && len(matches) == 0,
 	})
-	if source.local != nil {
-		decision = *source.local
-		// No full-model counterpart exists for a local excerpt.
+	if source.excerptDecision != nil {
+		decision = *source.excerptDecision
+		// Only a full analysis has paired predictions.
 		preReject = nil
 	}
 	if decision.Exploration {
@@ -311,7 +320,7 @@ func (p *aiEntryProcessor) persist(source *analysisSource, analysis *airanking.A
 		}
 	}
 	if vector != nil {
-		p.clusterCands = append(p.clusterCands, airanking.ClusterCandidate{EntryID: entry.ID, ClusterID: clusterID, Vector: vector, PublishedAt: entry.Date})
+		p.clusterCands = append(p.clusterCands, airanking.ClusterCandidate{EntryID: entry.ID, ClusterID: clusterID, Vector: vector, PublishedAt: entry.Date, WatchMatch: len(matches) > 0})
 	}
 
 	entry.AISummary = analysis.Summary
@@ -331,7 +340,8 @@ func analysisExamples(neighbors []airanking.LabeledNeighbor) []ai.AnalysisExampl
 	return examples
 }
 
-func (p *aiEntryProcessor) closestReport(id int64, vector []float32, excluded map[int64]bool) airanking.ClusterCandidate {
+func (p *aiEntryProcessor) closestReport(id int64, vector []float32, excluded map[int64]bool) (airanking.ClusterCandidate, bool) {
+	var nearWatch bool
 	var best airanking.ClusterCandidate
 	threshold := p.settings.DedupThreshold
 	for _, candidate := range p.clusterCands {
@@ -339,16 +349,21 @@ func (p *aiEntryProcessor) closestReport(id int64, vector []float32, excluded ma
 			continue
 		}
 		score := airanking.Similarity(vector, candidate.Vector)
+		// Reuse recent confirmed matches without sending private watch
+		// conditions to the embedding provider. Similarity only promotes.
+		if candidate.WatchMatch && score >= .75 {
+			nearWatch = true
+		}
 		if score >= threshold && (score > threshold || candidate.EntryID > best.EntryID) {
 			best, threshold = candidate, score
 		}
 	}
-	return best
+	return best, nearWatch
 }
 
 func (p *aiEntryProcessor) assignCluster(source *analysisSource, analysis *airanking.Analysis) (int64, int, bool, error) {
 	entry := source.entry
-	match := p.closestReport(entry.ID, source.fact.Vector, source.excluded)
+	match, _ := p.closestReport(entry.ID, source.fact.Vector, source.excluded)
 	if match.EntryID == 0 {
 		return 0, 1, true, nil
 	}
@@ -443,9 +458,9 @@ func processAIEntries(store *storage.Storage, processor *aiEntryProcessor, entri
 		return nil
 	}
 	// Bound memory and allow cancellation between embeddings and generations.
-	for start := 0; start < len(entries); start += 32 {
+	for start := 0; start < len(entries); start += ai.MaxScreeningSources {
 		var prepared []*analysisSource
-		for _, entry := range entries[start:min(start+32, len(entries))] {
+		for _, entry := range entries[start:min(start+ai.MaxScreeningSources, len(entries))] {
 			if stop != nil && stop() {
 				return processed, errAIProcessingStopped
 			}
@@ -459,7 +474,11 @@ func processAIEntries(store *storage.Storage, processor *aiEntryProcessor, entri
 			}
 			prepared = append(prepared, source)
 		}
-		for _, group := range planAnalysis(prepared, processor.settings.DedupThreshold) {
+		groups, independent := groupRelatedSources(prepared, processor.settings.DedupThreshold)
+		if err := processor.screenIndependent(independent, stop); err != nil {
+			return processed, err
+		}
+		for _, group := range packAnalysisGroups(groups, independent) {
 			if stop != nil && stop() {
 				return processed, errAIProcessingStopped
 			}
@@ -473,7 +492,7 @@ func processAIEntries(store *storage.Storage, processor *aiEntryProcessor, entri
 
 var errAIProcessingStopped = errors.New("AI processing stopped by user request")
 
-// AnalyzeEntryNow analyzes a single entry synchronously (API endpoint).
+// AnalyzeEntryNow analyzes a single entry synchronously on request.
 // Upgrade local excerpts on demand. Reuse an existing model summary.
 func AnalyzeEntryNow(store *storage.Storage, userIntegrations *model.Integration, language string, entry *model.Entry) error {
 	existing, err := store.EntryAIAnalyses(userIntegrations.UserID, []int64{entry.ID})
@@ -492,7 +511,7 @@ func AnalyzeEntryNow(store *storage.Storage, userIntegrations *model.Integration
 	source, err := processor.prepare(entry)
 	if err == nil {
 		// An explicit request always evaluates the full source.
-		source.local = nil
+		source.excerptDecision = nil
 		err = processor.processGroup([]*analysisSource{source}, nil, func(_ *model.Entry, err error) error { return err })
 	}
 	if err != nil && !errors.Is(err, storage.ErrBriefingBusy) {

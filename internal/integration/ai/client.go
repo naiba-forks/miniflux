@@ -108,6 +108,9 @@ func (task chatTask) request(deployment model.AIModel) (chatCompletionRequest, e
 	}
 	output := task.outputTokens
 	if deployment.MaxOutputTokens > 0 {
+		if task.kind == "screening" && deployment.MaxOutputTokens < task.outputTokens {
+			return chatCompletionRequest{}, errors.New("ai: output limit too small for screening")
+		}
 		output = min(output, deployment.MaxOutputTokens)
 	}
 	// Tokenizers differ across deployments. Budget one token per UTF-8

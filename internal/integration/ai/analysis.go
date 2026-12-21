@@ -63,18 +63,7 @@ func buildAnalysisPrompt(input AnalysisInput) string {
 	// Feeds with only a title and an excerpt made strong essays look empty.
 	b.WriteString("When the input is only a title, a link or a short excerpt, do not decrease info_density or originality because the body is missing.\n")
 
-	if len(input.Watches) > 0 {
-		b.WriteString("\nWatches:\n")
-		for _, watch := range input.Watches {
-			b.WriteString(fmt.Sprintf("%d: %s\n", watch.ID, truncateContent(watch.Condition, 500)))
-		}
-	}
-	if profile := strings.TrimSpace(input.InterestProfile); profile != "" {
-		b.WriteString("\nUser profile:\n" + truncateContent(profile, 4000) + "\n")
-	}
-	if recent := strings.TrimSpace(input.LearnedInterestProfile); recent != "" {
-		b.WriteString("\nRecent preferences (the user profile takes priority):\n" + truncateContent(recent, 1000) + "\n")
-	}
+	writeReaderPreferences(&b, input)
 	if len(input.Examples) > 0 {
 		b.WriteString("\nPast judgments of the user on similar articles:\n")
 		for _, example := range input.Examples {
@@ -92,6 +81,21 @@ func buildAnalysisPrompt(input AnalysisInput) string {
 	return b.String()
 }
 
+func writeReaderPreferences(b *strings.Builder, input AnalysisInput) {
+	if len(input.Watches) > 0 {
+		b.WriteString("\nWatches:\n")
+		for _, watch := range input.Watches {
+			b.WriteString(fmt.Sprintf("%d: %s\n", watch.ID, truncateContent(watch.Condition, 500)))
+		}
+	}
+	if profile := strings.TrimSpace(input.InterestProfile); profile != "" {
+		b.WriteString("\nUser profile:\n" + truncateContent(profile, 4000) + "\n")
+	}
+	if recent := strings.TrimSpace(input.LearnedInterestProfile); recent != "" {
+		b.WriteString("\nRecent preferences (the user profile takes priority):\n" + truncateContent(recent, 1000) + "\n")
+	}
+}
+
 // AnalyzeEntry sends one article to the model and returns the validated
 // structured analysis and the model that produced it. A reply that is not a
 // valid analysis makes the next configured model try the article.
@@ -106,7 +110,7 @@ func (c *Client) AnalyzeEntry(input AnalysisInput) (*airanking.Analysis, string,
 		timeout:      defaultClientTimeout * 2,
 	}
 	_, modelName, err := c.completeWithFallback(task, func(content string) error {
-		parsed, parseErr := parseAnalysis(content)
+		parsed, parseErr := parseAnalysis(content, len(input.Watches) > 0)
 		if parseErr != nil {
 			return fmt.Errorf("ai: unable to parse analysis JSON from model response: %v (raw: %s)", parseErr, truncateContent(content, 256))
 		}
@@ -119,10 +123,10 @@ func (c *Client) AnalyzeEntry(input AnalysisInput) (*airanking.Analysis, string,
 	return analysis, modelName, nil
 }
 
-func parseAnalysis(content string) (*airanking.Analysis, error) {
+func parseAnalysis(content string, watches bool) (*airanking.Analysis, error) {
 	var result *airanking.Analysis
 	err := parseModelJSON(content, func(reader *strings.Reader) error {
-		analysis, decodeErr := decodeAnalysis(reader)
+		analysis, decodeErr := decodeAnalysis(reader, watches)
 		if decodeErr == nil {
 			result = analysis
 		}
@@ -131,7 +135,7 @@ func parseAnalysis(content string) (*airanking.Analysis, error) {
 	return result, err
 }
 
-func decodeAnalysis(reader *strings.Reader) (*airanking.Analysis, error) {
+func decodeAnalysis(reader *strings.Reader, watches bool) (*airanking.Analysis, error) {
 	var payload map[string]json.RawMessage
 	if err := json.NewDecoder(reader).Decode(&payload); err != nil {
 		return nil, err
@@ -168,20 +172,25 @@ func decodeAnalysis(reader *strings.Reader) (*airanking.Analysis, error) {
 	if raw, ok := payload["topics"]; ok {
 		_ = json.Unmarshal(raw, &analysis.Topics)
 	}
-	if raw, ok := payload["watch_matches"]; ok {
+	if raw, ok := payload["watch_matches"]; ok || watches {
 		// Some providers quote watch IDs. Decoding into int64 and ignoring
 		// the field error silently dropped real watch matches.
 		var matches []struct {
 			ID     json.RawMessage
 			Reason string
 		}
-		if err := json.Unmarshal(raw, &matches); err == nil {
+		if err := json.Unmarshal(raw, &matches); err != nil || matches == nil {
+			if watches {
+				return nil, fmt.Errorf("missing or invalid watch evaluation")
+			}
+		} else {
 			for _, m := range matches {
 				var number json.Number
-				if err := json.Unmarshal(m.ID, &number); err != nil {
-					continue
-				}
+				_ = json.Unmarshal(m.ID, &number)
 				id, err := number.Int64()
+				if watches && (err != nil || id <= 0) {
+					return nil, fmt.Errorf("invalid watch ID")
+				}
 				if err == nil && id > 0 {
 					analysis.WatchMatches = append(analysis.WatchMatches, airanking.WatchMatch{WatchID: id, Reason: m.Reason})
 				}

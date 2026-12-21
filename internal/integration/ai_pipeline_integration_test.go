@@ -552,6 +552,14 @@ func TestBatchRescorePreservesFrozenAndWatchedScores(t *testing.T) {
 		return e.AIScore
 	}
 	frozenScore, watchedScore := score(frozen), score(watched)
+	originalScore := score(mutable)
+	stale := airanking.Decision{PReject: .95, Folded: true, Reasons: []airanking.Contribution{{Feature: "screening", Value: .95}}}
+	if err := f.Store.UpdateEntryAIDecisions(userID, 9, map[int64]airanking.Decision{mutable: stale}); err != nil {
+		t.Fatal(err)
+	}
+	if full := f.Analyses(t)[mutable]; full.Folded || full.ModelVersion != before[mutable].ModelVersion || score(mutable) != originalScore {
+		t.Fatalf("stale screening overwrote full analysis: %+v", full)
+	}
 	decision := airanking.Decision{PReject: 1, RankScore: 0, Folded: true}
 	if err := f.Store.UpdateEntryAIDecisions(userID, 9, map[int64]airanking.Decision{frozen: decision, watched: decision, mutable: decision}); err != nil {
 		t.Fatal(err)

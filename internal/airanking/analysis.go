@@ -46,8 +46,11 @@ type EventUpdate struct {
 	PreviousID int64   `json:"previous_id,omitempty"`
 }
 
-// Analysis holds a model result or an explicitly marked local excerpt.
+// Analysis holds a model result or an explicitly marked source excerpt.
 type Analysis struct {
+	// Set by the reader only when screening suggested an excerpt. A full
+	// analysis with this field is an audit sample, never a training label.
+	ScreeningReject  int          `json:"screening_reject,omitempty"`
 	Excerpt          bool         `json:"excerpt,omitempty"`
 	Event            *EventUpdate `json:"event,omitempty"`
 	Summary          string       `json:"summary"`
