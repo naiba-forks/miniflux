@@ -65,9 +65,13 @@ func (a *BriefingArticle) attachEvent() {
 }
 
 type BriefingGroup struct {
-	Topic string
-	Items BriefingStack
+	Topic         string
+	Items         BriefingStack
+	visible, next int
 }
+
+func (g BriefingGroup) Visible() BriefingStack { return g.Items[:g.visible] }
+func (g BriefingGroup) More() BriefingStack    { return g.Items[g.visible:] }
 
 type Briefing struct {
 	Minutes                      int
@@ -179,6 +183,10 @@ func (a *BriefingArticle) priority(now time.Time, interests BriefingInterests) f
 	return score
 }
 
+func (a *BriefingArticle) worthHighlighting() bool {
+	return a.Score >= .45 && !a.Explore && a.Analysis.ContentType != ContentTypePromotion
+}
+
 func briefingTopic(a *BriefingArticle, counts map[string]int) string {
 	best := ""
 	for _, v := range a.Analysis.Topics {
@@ -271,7 +279,7 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 			continue
 		}
 		topic := strings.ToLower(briefingTopic(a, counts))
-		if a.Score >= .45 && !a.Explore && a.Analysis.ContentType != ContentTypePromotion &&
+		if a.worthHighlighting() &&
 			len(b.Picks) < limit && feeds[a.FeedID] < perFeed && (topic == "" || topics[topic] < perFeed) &&
 			budget >= cost {
 			b.Picks = append(b.Picks, a)
@@ -334,7 +342,9 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 	sort.SliceStable(candidates, func(i, j int) bool { return priority(candidates[i]) > priority(candidates[j]) })
 	for _, group := range candidates {
 		if len(b.Groups) < limit {
-			if cost, ok := group.selectLead(budget); ok {
+			budget = b.expandTopics(budget, priority(group))
+			if cost := group.nextStoryCost(budget); cost > 0 {
+				group.showNext()
 				b.Groups = append(b.Groups, group)
 				budget -= cost
 				continue
@@ -342,20 +352,63 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 		}
 		b.Other = append(b.Other, group.Items...)
 	}
+	b.expandTopics(budget, math.Inf(-1))
 }
 
-// Show the highest-ranked article that fits. Keep the others in score order.
-func (g *BriefingGroup) selectLead(budget int) (int, bool) {
-	titleCost := utf8.RuneCountInString(g.Topic)
-	for i, article := range g.Items {
+// Let a strong story outrank a weaker new topic. When scores are close,
+// prefer covering more topics before adding depth to any one of them.
+func (b *Briefing) expandTopics(budget int, nextTopicScore float64) int {
+	for budget > 0 {
+		bestScore := nextTopicScore
+		var best *BriefingGroup
+		var bestCost int
+		for i := range b.Groups {
+			g := &b.Groups[i]
+			cost := g.nextStoryCost(budget)
+			if cost == 0 {
+				continue
+			}
+			score := g.Items[g.next].Score - .07*math.Log2(float64(g.visible+1))
+			if score > bestScore {
+				best, bestScore, bestCost = g, score, cost
+			}
+		}
+		if best == nil {
+			break
+		}
+		best.showNext()
+		budget -= bestCost
+	}
+	return budget
+}
+
+// The budget only shrinks. Skip unaffordable stories once, even if several
+// other topics get a turn before this one. Charge for the topic label once.
+func (g *BriefingGroup) nextStoryCost(budget int) int {
+	titleCost := 0
+	if g.visible == 0 {
+		titleCost = utf8.RuneCountInString(g.Topic)
+	}
+	for ; g.next < len(g.Items); g.next++ {
+		article := g.Items[g.next]
+		if g.visible > 0 && !article.worthHighlighting() {
+			continue
+		}
 		cost := titleCost + article.readingCost()
 		if cost <= budget {
-			copy(g.Items[1:i+1], g.Items[:i])
-			g.Items[0] = article
-			return cost, true
+			return cost
 		}
 	}
-	return 0, false
+	return 0
+}
+
+// Keep skipped stories in score order below the visible ones.
+func (g *BriefingGroup) showNext() {
+	article := g.Items[g.next]
+	copy(g.Items[g.visible+1:g.next+1], g.Items[g.visible:g.next])
+	g.Items[g.visible] = article
+	g.visible++
+	g.next++
 }
 
 // HighlightIDs returns only the sources of visible highlights in display
@@ -375,7 +428,9 @@ func (b Briefing) HighlightIDs(limit int) []int64 {
 		add(a)
 	}
 	for _, group := range b.Groups {
-		add(group.Items[0])
+		for _, a := range group.Visible() {
+			add(a)
+		}
 	}
 	return ids[:min(max(0, limit), len(ids))]
 }

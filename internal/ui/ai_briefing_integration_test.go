@@ -149,6 +149,62 @@ func TestBriefingInlineSummaries(t *testing.T) {
 	}
 }
 
+func TestBriefingTopicHighlights(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	db, err := database.NewConnectionPool(os.Getenv("TEST_DATABASE_URL"), 1, 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for title, rank := range map[string]float64{
+		"Normal one": 1, "Normal two": .85, "Story A first": .6, "Story A copy": .5, "Frankfurt server sale": .05,
+	} {
+		if _, err := db.Exec("UPDATE entry_ai_analysis SET rank_score=$1 WHERE entry_id=$2", rank, f.ID(title)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := login(t, f)
+	page := client.get("/ai-briefing?minutes=3")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := doc.Find(`.briefing-topic[aria-label="testing"]`)
+	visible := topic.ChildrenFiltered(".briefing-article")
+	if topic.Length() != 1 || topic.Find(".category").Length() != 1 || visible.Length() != 2 ||
+		visible.First().Find(".briefing-title").Text() != "Normal two" ||
+		visible.Last().ChildrenFiltered("header").Find(".briefing-title").Text() != "Story A first" {
+		t.Fatalf("unexpected topic highlights: %s", visible.Find(".briefing-title").Text())
+	}
+	readable := topic.Find(".briefing-highlight [data-readable]")
+	if readable.Length() != 2 || readable.First().Text() != "Summary of Normal two" ||
+		readable.Last().Text() != "Two reports confirm a rate increase" {
+		t.Fatalf("unexpected spoken highlights: %s", readable.Text())
+	}
+	more := topic.ChildrenFiltered("details")
+	if more.Length() != 1 || more.Is("[open]") || more.Find(".briefing-title").Text() != "Frankfurt server sale" ||
+		visible.Last().Find("details .briefing-title").Text() != "Story A copy" || topic.Find(".briefing-article").Length() != 4 {
+		t.Fatal("extra stories and alternate sources must stay separate and appear only once")
+	}
+	// Closed details can retain an offsetParent in Chromium. Keyboard
+	// navigation relies on these rows having no layout box.
+	const hiddenRows = ".briefing details:not([open])>.briefing-article"
+	css := client.get(doc.Find("link[rel=stylesheet]").AttrOr("href", ""))
+	if topic.Find(hiddenRows).Length() != 2 || !strings.Contains(css, hiddenRows+"{display:none}") {
+		t.Fatal("closed topic stories and sources must be excluded from keyboard navigation")
+	}
+	more.SetAttr("open", "")
+	if hidden := topic.Find(hiddenRows); hidden.Length() != 1 || hidden.Find(".briefing-title").Text() != "Story A copy" {
+		t.Fatal("expanding a topic should keep alternate sources hidden")
+	}
+	citations := visible.Last().Find(".briefing-citation")
+	want := fmt.Sprintf("%d %d %s %s", f.ID("Normal one"), f.ID("Normal two"),
+		citations.First().AttrOr("data-ai-open", ""), citations.Last().AttrOr("data-ai-open", ""))
+	if got := strings.TrimSpace(doc.Find("[data-summarize]").AttrOr("data-summarize", "")); citations.Length() != 2 || got != want {
+		t.Fatalf("synthesis sources %q, want %q", got, want)
+	}
+}
+
 func TestBriefingSnapshotAndUndo(t *testing.T) {
 	f := servertest.NewAIFixture(t)
 	c := login(t, f)

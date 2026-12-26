@@ -1914,7 +1914,10 @@ footer .elevator {
 .briefing-article.current-item { padding: calc(.6rem + 1px - var(--current-item-border-width)); }
 .briefing-article, .briefing-topic { margin-bottom: .8rem; }
 .briefing-topic > .briefing-article { margin-bottom: 0; }
+.briefing-topic > .briefing-article + .briefing-article { margin-top: .4rem; }
 .briefing-topic > details > summary { color: var(--link-color); font-size: .9rem; }
+/* Closed articles must have no offsetParent for keyboard navigation. */
+.briefing details:not([open]) > .briefing-article { display: none; }
 .briefing details > .briefing-article {
     content-visibility: auto;
     contain-intrinsic-size: auto 220px;

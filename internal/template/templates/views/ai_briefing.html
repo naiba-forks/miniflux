@@ -124,9 +124,12 @@
         {{ if $b.Groups }}
         <h2>{{ t "briefing.topics" }}</h2>
         {{ range $b.Groups }}
-        <section class="briefing-topic">
-            {{ template "briefing_article" (dict "article" (index .Items 0) "user" $.user "topic" .Topic "highlight" true) }}
-            {{ with slice .Items 1 }}
+        {{ $topic := .Topic }}
+        <section class="briefing-topic"{{ with $topic }} aria-label="{{ . }}"{{ end }}>
+            {{ range $index, $article := .Visible }}
+            {{ template "briefing_article" (dict "article" $article "user" $.user "topic" (and (eq $index 0) $topic) "highlight" true) }}
+            {{ end }}
+            {{ with .More }}
             <details>
                 <summary>{{ t "briefing.more_on_topic" (len .) }}</summary>
                 {{ template "briefing_list" (dict "articles" . "user" $.user) }}

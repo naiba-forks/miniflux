@@ -224,6 +224,121 @@ func TestBriefingDoesNotConflateTopicsAndEvents(t *testing.T) {
 	}
 }
 
+func TestBriefingHighlightsIndependentStoriesOnOneTopic(t *testing.T) {
+	now := time.Now()
+	var input []BriefingArticle
+	for i, rank := range []float64{1, .95, .8, .75, .7, .1} {
+		input = append(input, BriefingArticle{
+			ID: int64(i + 1), FeedID: 1, Rank: rank, Published: now, Collected: now,
+			Analysis: Analysis{ContentType: ContentTypeNews, Topics: []string{"Science"}},
+		})
+	}
+	input[3].ClusterID, input[4].ClusterID = 8, 8
+	input[4].Analysis.Event = &EventUpdate{Text: "New measurements", SourceIDs: []int64{5, 4}}
+	b := BuildBriefing(input, nil, now, 10)
+	if !slices.Equal(b.Selected, []int64{1, 2}) || len(b.Groups) != 1 || len(b.Groups[0].Items) != 3 {
+		t.Fatalf("unexpected picks or story grouping: %+v", b)
+	}
+	if got := b.HighlightIDs(12); !slices.Equal(got, []int64{1, 2, 5, 4, 3}) {
+		t.Fatalf("expected the update and the other independent story, got %v", got)
+	}
+	group := b.Groups[0]
+	if len(group.Visible()) != 2 || group.Visible()[0].ID != 4 || group.Visible()[1].ID != 3 ||
+		len(group.Visible()[0].Related) != 1 || group.Visible()[0].Related[0].ID != 5 ||
+		len(group.More()) != 1 || group.More()[0].ID != 6 {
+		t.Fatalf("unexpected topic partition: %+v", group)
+	}
+	if !slices.Equal(b.HighlightIDs(4), []int64{1, 2, 5, 4}) || !slices.Equal(b.EntryIDs, []int64{1, 2, 3, 4, 5, 6}) {
+		t.Fatal("source limit or completion snapshot changed")
+	}
+}
+
+func TestBriefingTopicStoryBudget(t *testing.T) {
+	now := time.Now()
+	// One pick, two topic stories and one topic heading cost exactly 780.
+	var input []BriefingArticle
+	for i, size := range []int{230, 230, 900, 246} {
+		input = append(input, BriefingArticle{
+			ID: int64(i + 1), FeedID: 1, Rank: 1 - .1*float64(i), Published: now, Collected: now,
+			Analysis: Analysis{Summary: strings.Repeat("文", size), Topics: []string{"科技"}},
+		})
+	}
+	short := BuildBriefing(input, nil, now, 3)
+	if !slices.Equal(short.HighlightIDs(12), []int64{1, 2, 4}) || len(short.Groups) != 1 ||
+		len(short.Groups[0].More()) != 1 || short.Groups[0].More()[0].ID != 3 {
+		t.Fatalf("missing exact fit after a long story: %+v", short)
+	}
+	input[3].Analysis.Summary += "字"
+	short = BuildBriefing(input, nil, now, 3)
+	if !slices.Equal(short.HighlightIDs(12), []int64{1, 2}) || len(short.Groups) != 1 ||
+		len(short.Groups[0].More()) != 2 || short.Groups[0].More()[0].ID != 3 || short.Groups[0].More()[1].ID != 4 {
+		t.Fatalf("over budget or reordered hidden stories: %+v", short)
+	}
+	full := BuildBriefing(input, nil, now, 10)
+	if !slices.Equal(full.HighlightIDs(12), []int64{1, 2, 3, 4}) || len(full.Groups) != 1 ||
+		len(full.Groups[0].More()) != 0 || len(full.Groups[0].Visible()) != 2 || full.Groups[0].Visible()[1].Analysis.Summary != input[3].Analysis.Summary {
+		t.Fatalf("long brief omitted or truncated a story: %+v", full)
+	}
+}
+
+func TestBriefingTopicCompetition(t *testing.T) {
+	story := func(id int64, topic string, score float64) *BriefingArticle {
+		return &BriefingArticle{ID: id, Score: score, Analysis: Analysis{Topics: []string{topic}}}
+	}
+	counts := map[string]int{"a": 2, "b": 1}
+	for _, tc := range []struct {
+		name          string
+		limit, budget int
+		otherScore    float64
+		want          []int64
+	}{
+		{"empty budget", 2, 0, .8, nil},
+		{"no groups", 0, 100, .8, nil},
+		{"close scores favor coverage", 2, 50, .77, []int64{1, 3}},
+		{"strong second story", 2, 50, .2, []int64{1, 2}},
+		{"limit counts groups only", 1, 100, .77, []int64{1, 2}},
+		{"display order follows topic", 2, 74, .77, []int64{1, 2, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b Briefing
+			b.organizeTopics(BriefingStack{story(1, "A", .9), story(2, "A", .8), story(3, "B", tc.otherScore)}, counts, tc.limit, tc.budget)
+			if got := b.HighlightIDs(12); !slices.Equal(got, tc.want) {
+				t.Fatalf("highlighted %v, want %v", got, tc.want)
+			}
+			total := len(b.Other)
+			for _, group := range b.Groups {
+				total += len(group.Visible()) + len(group.More())
+			}
+			if total != 3 || len(b.Groups) > tc.limit {
+				t.Fatalf("unexpected topic partition: %+v", b)
+			}
+		})
+	}
+	// With four slots, a second story on B beats the similarly scored
+	// third story on A. Another 24 characters are enough to show both.
+	stories := BriefingStack{story(1, "A", .95), story(2, "B", .91), story(3, "A", .89), story(4, "A", .88), story(5, "B", .86)}
+	for _, tc := range []struct {
+		budget int
+		want   []int64
+	}{
+		{98, []int64{1, 3, 2, 5}},
+		{122, []int64{1, 3, 4, 2, 5}},
+	} {
+		var b Briefing
+		b.organizeTopics(stories, map[string]int{"a": 3, "b": 2}, 2, tc.budget)
+		if got := b.HighlightIDs(12); !slices.Equal(got, tc.want) {
+			t.Fatalf("budget %d highlighted %v, want %v", tc.budget, got, tc.want)
+		}
+	}
+	promotion, exploration := story(2, "A", .8), story(3, "A", .7)
+	promotion.Analysis.ContentType, exploration.Explore = ContentTypePromotion, true
+	var b Briefing
+	b.organizeTopics(BriefingStack{story(1, "A", .9), promotion, exploration, story(4, "A", .45), story(5, "A", .449)}, counts, 1, 2600)
+	if !slices.Equal(b.HighlightIDs(12), []int64{1, 4}) || len(b.Groups) != 1 || len(b.Groups[0].More()) != 3 {
+		t.Fatalf("unexpected eligibility for additional stories: %+v", b)
+	}
+}
+
 func TestBriefingHabitualOpensAndVotes(t *testing.T) {
 	now := time.Now()
 	var events []FeedbackEvent
