@@ -1901,7 +1901,9 @@ footer .elevator {
 .briefing-modes [aria-current] { color: var(--body-color); font-weight: 600; text-decoration: none; }
 .briefing button:disabled { opacity: .6; cursor: progress; }
 .briefing h2 { font-weight: 500; font-size: 1.1rem; margin: .8rem 0 .45rem; }
-.briefing .category { max-width: 100%; white-space: normal; }
+.briefing-topic-heading { display: flex; align-items: center; gap: .5rem; margin-bottom: .35rem; }
+.briefing-topic-heading .category { margin: 0; white-space: normal; }
+.briefing-topic-heading small { color: var(--item-meta-focus-color); white-space: nowrap; }
 .briefing summary { padding-block: .35em; }
 .briefing :is(summary, a, button):focus-visible { outline: 2px solid var(--link-color); outline-offset: -1px; }
 .briefing-meta, .briefing-report p, .briefing-article > details > summary {

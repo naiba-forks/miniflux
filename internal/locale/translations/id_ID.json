@@ -546,7 +546,7 @@
     "briefing.finish": "Finish brief",
     "briefing.finish_hint": "Finishing keeps articles unread by default. Marking this batch as read includes collapsed groups and excludes articles folded by AI.",
     "briefing.mark": "Also mark this batch as read",
-    "briefing.confirm": "Include collapsed groups? Saved, starred and watched articles are protected.",
+    "briefing.confirm": "Mark all unread articles on this page as read, including collapsed groups and watch matches? Saved articles and bookmarks will be kept.",
     "briefing.batch": "This batch %d of %d",
     "briefing.last": "Last completed %s",
     "briefing.empty": "You are caught up. Open All articles to review the list.",

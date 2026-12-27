@@ -56,7 +56,7 @@ func buildAnalysisPrompt(input AnalysisInput) string {
 	b.WriteString("summary: in " + lang + ". One sentence for a routine or short article. Up to three sentences for an article with substantial information.\n")
 	b.WriteString("key_points: up to four short points in " + lang + " for an article with substantial information that is not obvious. Otherwise an empty list.\n")
 	b.WriteString("content_type: news, tutorial, review, opinion, promotion, question or other. Use promotion when the article sells or advertises. Use question when the author asks readers for help or advice.\n")
-	b.WriteString("topics: one to three short lowercase English labels.\n")
+	b.WriteString("topics: one to three short lowercase English labels. Put the main subject first. For a project, use its purpose as the first label. Include licensing or publication format only when it is the subject.\n")
 	b.WriteString("clickbait, info_density, promotional, originality, writing_quality: integers from 0 to 3. 0 is the lowest amount of the property, 3 is the highest.\n")
 	b.WriteString("reject_likelihood: integer from 0 to 100. It is the probability that this user does not want the article. Use the user profile and the past judgments when they are given.\n")
 	b.WriteString("watch_matches: a list of {\"id\": watch id, \"reason\": one short sentence in " + lang + "}. Include a watch only when the article satisfies all its conditions. Use an empty list when no watch matches.\n")

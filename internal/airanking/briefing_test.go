@@ -88,7 +88,10 @@ func TestBriefingPartitionAndBudget(t *testing.T) {
 		}
 	}
 	if len(seen) != len(input) || len(short.EntryIDs) != 38 || slices.Contains(short.EntryIDs, int64(1)) || slices.Contains(short.EntryIDs, int64(2)) {
-		t.Fatal("entry loss or unsafe completion list")
+		t.Fatal("entry loss or unexpected ordinary progress list")
+	}
+	if ids := short.UnreadIDs(); len(ids) != len(input) || !slices.Contains(ids, int64(1)) || !slices.Contains(ids, int64(2)) {
+		t.Fatal("the explicit page read must cover every unread section")
 	}
 	feeds := map[int64]bool{}
 	clusters := map[int64]bool{}
@@ -250,6 +253,58 @@ func TestBriefingHighlightsIndependentStoriesOnOneTopic(t *testing.T) {
 	}
 	if !slices.Equal(b.HighlightIDs(4), []int64{1, 2, 5, 4}) || !slices.Equal(b.EntryIDs, []int64{1, 2, 3, 4, 5, 6}) {
 		t.Fatal("source limit or completion snapshot changed")
+	}
+}
+
+func TestBriefingPrimaryTopicSurvivesBatchChanges(t *testing.T) {
+	a := &BriefingArticle{AnalysisVersion: AnalysisSchemaVersion}
+	if got := briefingTopic(a, nil); got != "" {
+		t.Fatalf("unexpected topic for an unlabelled article: %q", got)
+	}
+	a.Analysis.Topics = []string{"photo editing", "portraits", "desktop"}
+	for _, counts := range []map[string]int{
+		{"photo editing": 1, "portraits": 2, "desktop": 8},
+		{"photo editing": 5, "portraits": 1, "desktop": 2},
+	} {
+		if got := briefingTopic(a, counts); got != "photo editing" {
+			t.Fatalf("secondary tag %q displaced the project purpose with counts %v", got, counts)
+		}
+	}
+}
+
+func TestBriefingGroupsOlderAnalysesByProjectPurpose(t *testing.T) {
+	now := time.Now()
+	var input []BriefingArticle
+	for i, topics := range [][]string{
+		{"open source", "photo editing", "landscapes"},
+		{"open source", "photo editing", "portraits"},
+		{"open source", "backup"},
+		{"open source", "feed reader"},
+		{"open source"},
+	} {
+		input = append(input, BriefingArticle{ID: int64(i + 1), Published: now, Collected: now, AnalysisVersion: 1,
+			Analysis: Analysis{Topics: topics, ContentType: ContentTypeReview}})
+	}
+	// Extra reports of one story must not make its tags more general.
+	input[0].ClusterID, input[0].Rank = 1, .1
+	for i := range 5 {
+		copy := input[0]
+		copy.ID = int64(6 + i)
+		copy.Rank = 0
+		copy.Analysis.Topics = []string{"photo editing"}
+		input = append(input, copy)
+	}
+	b := BuildBriefing(input, nil, now, 10)
+	groups := map[string]BriefingStack{}
+	for _, group := range b.Groups {
+		groups[group.Topic] = group.Items
+	}
+	if len(b.Groups) != 4 || len(groups["photo editing"]) != 2 || len(groups["backup"]) != 1 ||
+		len(groups["feed reader"]) != 1 || len(groups["open source"]) != 1 || groups["open source"][0].ID != 5 {
+		t.Fatalf("expected independent subjects under a common label, got %v", groups)
+	}
+	if len(groups["photo editing"][0].Related)+len(groups["photo editing"][1].Related) != 5 {
+		t.Fatal("related sources should remain with their own story")
 	}
 }
 

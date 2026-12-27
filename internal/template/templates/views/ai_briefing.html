@@ -2,7 +2,7 @@
 
 {{ define "page_header" }}
 <section class="page-header" aria-labelledby="page-header-title">
-    {{ $count := len .briefing.EntryIDs }}
+    {{ $count := len .briefing.UnreadIDs }}
     <h1 id="page-header-title">{{ t "briefing.title" }}{{ if gt .briefing.Total $count }}
         <small>{{ t "briefing.batch" $count .briefing.Total }}</small>
     {{ end }}</h1>
@@ -22,7 +22,6 @@
 <article class="item briefing-article" data-briefing-id="{{ .ID }}" aria-labelledby="entry-title-{{ .ID }}" tabindex="-1"{{ if .Explore }} data-ai-exploration="1"{{ end }}>
     <header class="item-header" dir="auto">
         <h3 class="item-title" id="entry-title-{{ .ID }}"><a class="briefing-title" data-ai-open="{{ .ID }}" href="{{ routePath "/unread/entry/%d" .ID }}">{{ .Title }}</a></h3>
-        {{ with $.topic }}<span class="category">{{ . }}</span>{{ end }}
     </header>
     <div class="item-ai briefing-summary{{ if $highlight }} briefing-highlight{{ end }}">
         {{ if .EventText }}
@@ -51,11 +50,12 @@
         <ul class="item-meta-info">
             <li><a href="{{ routePath "/feed/%d/entries" .FeedID }}" data-feed-link="true" dir="auto">{{ .Feed }}</a></li>
             <li><time datetime="{{ isodate .Published }}" title="{{ isodate .Published }}">{{ elapsed $.user.Timezone .Published }}</time></li>
+            {{ if .Read }}<li>{{ t "entry.status.toast.read" }}</li>{{ end }}
         </ul>
         <ul class="item-meta-icons">
             <li><a href="{{ .URL | untrustedURL }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank" {{ end }}rel="noopener noreferrer"
                 aria-describedby="entry-title-{{ .ID }}" data-original-link="false" data-ai-open="{{ .ID }}" data-ai-original>{{ icon "external-link" }}<span class="icon-label">{{ t "briefing.original" }}</span></a></li>
-            <li><button type="button" data-save-briefing="{{ .ID }}" aria-pressed="{{ .Later }}" aria-describedby="entry-title-{{ .ID }}"{{ if not (or .Watch .Later .Starred) }} data-read-eligible{{ end }}
+            <li><button type="button" data-save-briefing="{{ .ID }}" aria-pressed="{{ .Later }}" aria-describedby="entry-title-{{ .ID }}"{{ if not .Read }} data-read-eligible{{ end }}
                 >{{ icon "save" }}<span class="icon-label">{{ if .Later }}{{ t "briefing.saved" }}{{ else }}{{ t "briefing.later" }}{{ end }}</span></button></li>
             {{ template "ai_feedback_buttons" (dict "EntryID" .ID "ThumbedUp" .Up "ThumbedDown" .Down) }}
         </ul>
@@ -124,10 +124,15 @@
         {{ if $b.Groups }}
         <h2>{{ t "briefing.topics" }}</h2>
         {{ range $b.Groups }}
-        {{ $topic := .Topic }}
-        <section class="briefing-topic"{{ with $topic }} aria-label="{{ . }}"{{ end }}>
-            {{ range $index, $article := .Visible }}
-            {{ template "briefing_article" (dict "article" $article "user" $.user "topic" (and (eq $index 0) $topic) "highlight" true) }}
+        <section class="briefing-topic"{{ with .Topic }} aria-label="{{ . }}"{{ end }}>
+            {{ if .Topic }}
+            <div class="briefing-topic-heading">
+                <span class="category" dir="auto">{{ .Topic }}</span>
+                {{ if gt (len .Items) 1 }}<small dir="ltr">{{ len .Visible }} / {{ len .Items }}</small>{{ end }}
+            </div>
+            {{ end }}
+            {{ range .Visible }}
+            {{ template "briefing_article" (dict "article" . "user" $.user "highlight" true) }}
             {{ end }}
             {{ with .More }}
             <details>
@@ -160,14 +165,19 @@
         {{ end }}
     </div>
     {{ if .roundID }}
+    {{ $unread := len $b.UnreadIDs }}
     <div class="briefing-finish">
+        {{ if $b.EntryIDs }}
         <p class="briefing-meta">{{ t "briefing.finish_hint" }}</p>
-        <label><input type="checkbox" data-mark-briefing> <span>{{ t "briefing.mark" }} (<span data-read-count></span>)</span></label>
+        <label><input type="checkbox" data-mark-briefing> <span>{{ t "briefing.mark" }} (<span data-read-count>{{ $unread }}</span>)</span></label>
         <button type="button" class="button button-primary" data-briefing-action="complete">{{ t "briefing.finish" }}</button>
+        {{ else }}
+        <button type="button" class="button button-primary" data-briefing-action="complete">{{ t "entry.status.mark_as_read" }} (<span data-read-count>{{ $unread }}</span>)</button>
+        {{ end }}
     </div>
     <div class="confirm briefing-confirm" role="group" aria-labelledby="briefing-confirm-question" hidden>
         <p id="briefing-confirm-question">{{ t "briefing.confirm" }}</p>
-        <button type="button" data-briefing-action="read">{{ t "entry.status.mark_as_read" }} (<span data-read-count></span>)</button>
+        <button type="button" data-briefing-action="read">{{ t "entry.status.mark_as_read" }} (<span data-read-count>{{ $unread }}</span>)</button>
         <button type="button" data-briefing-action="cancel">{{ t "action.cancel" }}</button>
     </div>
     {{ else }}<p>{{ t "briefing.empty" }}</p>{{ end }}

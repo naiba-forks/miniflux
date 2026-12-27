@@ -82,13 +82,14 @@ func TestBriefingInlineSummaries(t *testing.T) {
 	}
 	if doc.Find(".briefing-modes a[aria-current=page]").Text() != "10 分钟" || doc.Find("[data-briefing-action=minutes]").Length() != 0 ||
 		doc.Find(".briefing-links .page-link").Length() != 3 || doc.Find(".briefing-finish .button-primary").Length() != 1 ||
-		doc.Find(".briefing .items [data-save-briefing][data-read-eligible]").Length() != 72 {
+		doc.Find(".briefing .items [data-save-briefing][data-read-eligible]").Length() != 74 {
 		t.Fatal("unexpected reading controls, default duration or batch size")
 	}
 	confirmation := doc.Find(".briefing-confirm[hidden][aria-labelledby=briefing-confirm-question]")
 	if doc.Find("[data-mark-briefing]:checked").Length() != 0 || doc.Find("[data-mark-briefing]").Length() != 1 ||
 		!strings.Contains(confirmation.Find("#briefing-confirm-question").Text(), "收起") ||
-		confirmation.Find("[data-briefing-action=read] [data-read-count]").Length() != 1 ||
+		doc.Find(".briefing-finish [data-read-count]").Text() != "74" ||
+		confirmation.Find("[data-briefing-action=read] [data-read-count]").Text() != "74" ||
 		confirmation.Find("[data-briefing-action=cancel]").Text() != "取消" {
 		t.Fatal("marking as read must be opt-in with a separate confirmation and cancel option")
 	}
@@ -163,6 +164,11 @@ func TestBriefingTopicHighlights(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A tag unique to one article must not displace its primary subject.
+	if _, err := db.Exec(`UPDATE entry_ai_analysis SET analysis=analysis || '{"topics":["testing","keyboards"]}'::jsonb
+		WHERE entry_id=$1`, f.ID("Normal two")); err != nil {
+		t.Fatal(err)
+	}
 	client := login(t, f)
 	page := client.get("/ai-briefing?minutes=3")
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
@@ -175,6 +181,10 @@ func TestBriefingTopicHighlights(t *testing.T) {
 		visible.First().Find(".briefing-title").Text() != "Normal two" ||
 		visible.Last().ChildrenFiltered("header").Find(".briefing-title").Text() != "Story A first" {
 		t.Fatalf("unexpected topic highlights: %s", visible.Find(".briefing-title").Text())
+	}
+	if heading := topic.ChildrenFiltered(".briefing-topic-heading"); heading.Find(".category").Text() != "testing" ||
+		heading.Find("small").Text() != "2 / 3" || visible.Find(".category").Length() != 0 {
+		t.Fatal("the topic must label the whole group and count stories, not duplicate reports")
 	}
 	readable := topic.Find(".briefing-highlight [data-readable]")
 	if readable.Length() != 2 || readable.First().Text() != "Summary of Normal two" ||
@@ -271,17 +281,23 @@ func TestBriefingSnapshotAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	post("read", 0, 200)
-	for _, title := range []string{"Normal one", "Story A first", "Junk buy now", "Broken article", "Frankfurt server sale", "VPS Tokyo offer", "Mega sale on hosting plans"} {
+	for _, title := range []string{"Junk buy now", "Broken article", "Frankfurt server sale"} {
 		check(title, model.EntryStatusUnread)
 	}
-	check("Normal two", model.EntryStatusRead)
-	check("Story A copy", model.EntryStatusRead)
+	for _, title := range []string{"Normal one", "Normal two", "Story A first", "Story A copy", "VPS Tokyo offer", "Mega sale on hosting plans"} {
+		check(title, model.EntryStatusRead)
+	}
+	if page := c.get("/ai-briefing"); strings.Contains(page, "data-briefing-id=") || strings.Contains(page, "data-mark-briefing") {
+		t.Fatal("read recommendations or watch matches remained in the brief")
+	}
 	if err := f.Store.SetEntriesStatus(f.User.ID, []int64{f.ID("Normal two")}, model.EntryStatusRead); err != nil {
 		t.Fatal(err)
 	}
 	post("undo", 0, 200)
 	check("Normal two", model.EntryStatusRead)
-	check("Story A copy", model.EntryStatusUnread)
+	for _, title := range []string{"Normal one", "Story A first", "Story A copy", "VPS Tokyo offer", "Mega sale on hosting plans"} {
+		check(title, model.EntryStatusUnread)
+	}
 	events, err := f.Store.AIFeedbackEvents(f.User.ID, time.Time{})
 	if err != nil || len(events) != 0 {
 		t.Fatalf("briefing actions must not generate training events: %+v %v", events, err)
@@ -291,6 +307,126 @@ func TestBriefingSnapshotAndUndo(t *testing.T) {
 	if needed, err := f.Store.NeedsBriefingComparison(f.User.ID); err != nil || needed {
 		t.Fatalf("comparison missing %v", err)
 	}
+}
+
+func TestBriefingReadSavedAndWatchedOnly(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	c := login(t, f)
+	userID := f.User.ID
+	kept, alreadyRead, watched := f.ID("Normal one"), f.ID("Normal two"), f.ID("VPS Tokyo offer")
+	for _, id := range []int64{kept, alreadyRead, watched} {
+		if err := f.Store.SaveBriefingArticle(userID, id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Store.ToggleStarred(userID, kept); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.SetEntriesStatus(userID, []int64{alreadyRead}, model.EntryStatusRead); err != nil {
+		t.Fatal(err)
+	}
+	round := briefingRound(t, c.get("/ai-briefing"))
+	if n, err := f.Store.CompleteBriefing(userID, round, false); err != nil || n != 3 {
+		t.Fatalf("finish without reading changed %d ordinary entries: %v", n, err)
+	}
+	page := c.get("/ai-briefing")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Find("[data-briefing-id]").Length() != 4 || doc.Find("[data-read-eligible]").Length() != 3 ||
+		doc.Find("[data-briefing-action=read] [data-read-count]").Text() != "3" || doc.Find("[data-mark-briefing]").Length() != 0 {
+		t.Fatal("only saved and watched items remain; offer a confirmed read for exactly the three unread rows")
+	}
+	round = briefingRound(t, page)
+	if n, err := f.Store.CompleteBriefing(userID, round, true); err != nil || n != 3 {
+		t.Fatalf("changed %d watched or saved entries: %v", n, err)
+	}
+	if _, err := f.Store.CompleteBriefing(userID, round, true); !errors.Is(err, storage.ErrBriefingExpired) {
+		t.Fatalf("duplicate read was accepted: %v", err)
+	}
+	after, err := goquery.NewDocumentFromReader(strings.NewReader(c.get("/ai-briefing")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Find("[data-briefing-id]").Length() != 3 || after.Find("details.briefing-group:not([open]) [data-save-briefing][aria-pressed=true]").Length() != 3 ||
+		after.Find("[data-read-eligible], [data-briefing-action=read]").Length() != 0 {
+		t.Fatal("read items must leave recommendations and remain only in the closed saved list")
+	}
+	starred, err := f.Store.NewEntryQueryBuilder(userID).WithEntryIDs(kept).GetEntry()
+	if err != nil || starred == nil || !starred.Starred || starred.Status != model.EntryStatusRead {
+		t.Fatalf("expected a read, still starred article, got %v %v", starred, err)
+	}
+	if err := f.Store.UndoBriefing(userID, round); err != nil {
+		t.Fatal(err)
+	}
+	unread, err := f.Store.NewEntryQueryBuilder(userID).WithEntryIDs(kept, alreadyRead, watched, f.ID("Mega sale on hosting plans")).WithStatuses(model.EntryStatusUnread).GetEntryIDs()
+	if err != nil || len(unread) != 3 {
+		t.Fatalf("undo did not restore three changes: %v %v", unread, err)
+	}
+	for _, id := range unread {
+		if id == alreadyRead {
+			t.Fatal("undo touched an entry that was already read")
+		}
+	}
+}
+
+func TestBriefingReadRollbackAndRetry(t *testing.T) {
+	f := servertest.NewAIFixture(t)
+	userID := f.User.ID
+	page := login(t, f).get("/ai-briefing")
+	round := briefingRound(t, page)
+	db, err := database.NewConnectionPool(os.Getenv("TEST_DATABASE_URL"), 1, 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// A save in another tab changes retention, never the page's read set.
+	if err := f.Store.SaveBriefingArticle(userID, f.ID("Normal one"), true); err != nil {
+		t.Fatal(err)
+	}
+	// Fail after updating entries, while storing the IDs needed for undo.
+	if _, err := db.Exec(fmt.Sprintf(`ALTER TABLE ai_briefing_rounds ADD CONSTRAINT test_briefing_read_undo_record
+		CHECK (id <> %d OR cardinality(read_ids) = 0)`, round)); err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := f.Store.CompleteBriefing(userID, round, true)
+	if _, err := db.Exec("ALTER TABLE ai_briefing_rounds DROP CONSTRAINT test_briefing_read_undo_record"); err != nil {
+		t.Fatal(err)
+	}
+	if readErr == nil || !strings.Contains(readErr.Error(), "test_briefing_read_undo_record") {
+		t.Fatalf("expected undo record failure, got %v", readErr)
+	}
+	check := func(want int) {
+		t.Helper()
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM entries WHERE user_id=$1 AND status='read'", userID).Scan(&count); err != nil || count != want {
+			t.Fatalf("read %d entries, want %d: %v", count, want, err)
+		}
+	}
+	check(0)
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			n, err := f.Store.CompleteBriefing(userID, round, true)
+			if err == nil && n != 7 {
+				err = fmt.Errorf("retry changed %d entries, want 7", n)
+			}
+			results <- err
+		}()
+	}
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	if first != nil || !errors.Is(second, storage.ErrBriefingExpired) {
+		t.Fatalf("expected exactly one successful retry, got %v and %v", first, second)
+	}
+	check(7)
+	if err := f.Store.UndoBriefing(userID, round); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
 }
 
 func TestBriefingProviderCacheAndIsolation(t *testing.T) {
@@ -637,24 +773,31 @@ func TestBriefingBatchBoundariesAndRetention(t *testing.T) {
 		}
 	}
 	insert(601, "backlog")
+	page := login(t, f).get("/ai-briefing")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := doc.Find("#page-header-title small").Text()
+	count := doc.Find(".briefing-finish [data-read-count]").Text()
+	if header != "This batch 602 of 606" || count != "602" {
+		t.Fatalf("inconsistent unread counts in heading %q and action %q", header, count)
+	}
 	list, total, err := f.Store.BriefingArticles(userID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := airanking.BuildBriefing(list, nil, time.Now(), 10)
-	if total != 604 || len(first.EntryIDs) != 600 || len(first.Watches) != 2 || len(first.Later) != 1 || first.Later[0].ID != saved {
+	if total != 606 || len(first.EntryIDs) != 600 || len(first.Watches) != 2 || len(first.Later) != 1 || first.Later[0].ID != saved {
 		t.Fatalf("unexpected batch total=%d entries=%d watched=%d saved=%d", total, len(first.EntryIDs), len(first.Watches), len(first.Later))
 	}
-	round, err := f.Store.StartBriefing(userID, &first, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	round := briefingRound(t, page)
 	insert(1, "just arrived")
-	if changed, err := f.Store.CompleteBriefing(userID, round, true); err != nil || changed != 600 {
+	if changed, err := f.Store.CompleteBriefing(userID, round, true); err != nil || changed != 602 {
 		t.Fatalf("read %d err %v", changed, err)
 	}
 	remaining, total, err := f.Store.BriefingArticles(userID)
-	if err != nil || total != 5 || len(remaining) != 8 {
+	if err != nil || total != 5 || len(remaining) != 6 {
 		t.Fatalf("remaining %d total %d err %v", len(remaining), total, err)
 	}
 	for _, a := range remaining {

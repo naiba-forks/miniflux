@@ -5,6 +5,7 @@ package airanking
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,19 +14,20 @@ import (
 
 // The briefing is a separate reader. Its weights never affect automatic folds.
 type BriefingArticle struct {
-	ID, FeedID, ClusterID                  int64
-	Title, Feed, URL                       string
-	Published, Collected                   time.Time
-	Analysis                               Analysis
-	Rank                                   float64
-	Watch, Later, Explore, Starred, Folded bool
-	PreviousID                             int64
-	Previous                               string
-	Score                                  float64
-	Up, Down                               bool
-	Related                                BriefingStack
-	EventText                              string
-	Citations                              []BriefingCitation
+	ID, FeedID, ClusterID               int64
+	Title, Feed, URL                    string
+	Published, Collected                time.Time
+	Analysis                            Analysis
+	AnalysisVersion                     int
+	Rank                                float64
+	Watch, Later, Explore, Read, Folded bool
+	PreviousID                          int64
+	Previous                            string
+	Score                               float64
+	Up, Down                            bool
+	Related                             BriefingStack
+	EventText                           string
+	Citations                           []BriefingCitation
 }
 
 type BriefingCitation struct {
@@ -80,6 +82,20 @@ type Briefing struct {
 	Groups                       []BriefingGroup
 	EntryIDs, Baseline, Selected []int64
 	Total                        int
+}
+
+// EntryIDs tracks ordinary progress. An explicit page read also covers
+// watch matches and the unread part of the saved list, outside that budget.
+func (b Briefing) UnreadIDs() []int64 {
+	ids := slices.Clip(b.EntryIDs)
+	for _, group := range []BriefingStack{b.Watches, b.Later} {
+		for _, a := range group {
+			if !a.Read {
+				ids = append(ids, a.ID)
+			}
+		}
+	}
+	return ids
 }
 
 type topicInterest struct {
@@ -188,32 +204,50 @@ func (a *BriefingArticle) worthHighlighting() bool {
 }
 
 func briefingTopic(a *BriefingArticle, counts map[string]int) string {
-	best := ""
-	for _, v := range a.Analysis.Topics {
-		if counts[strings.ToLower(v)] > counts[strings.ToLower(best)] {
-			best = v
+	// Since schema 2, the first label is the main subject. Its meaning
+	// must stay stable when other articles enter or leave the batch.
+	if a.AnalysisVersion >= 2 && len(a.Analysis.Topics) > 0 {
+		return a.Analysis.Topics[0]
+	}
+	// Older analyses have unordered labels. Prefer a shared subtopic
+	// over an umbrella label or an article-specific tag.
+	var specific, shared string
+	least, repeated, widest := math.MaxInt, math.MaxInt, 0
+	for _, topic := range a.Analysis.Topics {
+		n := counts[strings.ToLower(topic)]
+		if n == 0 {
+			continue
+		}
+		widest = max(widest, n)
+		if n < least {
+			specific, least = topic, n
+		}
+		if n > 1 && n < repeated {
+			shared, repeated = topic, n
 		}
 	}
-	return best
+	if repeated < widest {
+		return shared
+	}
+	return specific
 }
 
 // BuildBriefing partitions the complete snapshot. Watches and saved reading
-// are independent of the reading budget and never enter the bulk action.
+// are independent of the reading budget.
 func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now time.Time, minutes int) Briefing {
 	if minutes != 3 {
 		minutes = 10
 	}
 	b := Briefing{Minutes: minutes}
 	var pool []*BriefingArticle
-	counts := map[string]int{}
 	for i := range input {
 		article := input[i]
 		a := &article
 		a.Related, a.Citations, a.EventText = nil, nil, ""
-		if a.Folded && !a.Later && !a.Watch {
+		if (a.Read && !a.Later) || (a.Folded && !a.Later && !a.Watch) {
 			continue
 		}
-		if a.Later && !a.Watch {
+		if a.Later && (a.Read || !a.Watch) {
 			b.Later = append(b.Later, a)
 			continue
 		}
@@ -224,9 +258,6 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 		b.EntryIDs = append(b.EntryIDs, a.ID)
 		a.Score = a.priority(now, interests)
 		pool = append(pool, a)
-		for _, topic := range a.Analysis.Topics {
-			counts[strings.ToLower(topic)]++
-		}
 	}
 	sort.Slice(pool, func(i, j int) bool {
 		if pool[i].Rank == pool[j].Rank {
@@ -264,7 +295,12 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 		}
 		leads = append(leads, a)
 	}
+	// Count independent stories, not copies or archived reports.
+	counts := map[string]int{}
 	for _, a := range leads {
+		for _, topic := range a.Analysis.Topics {
+			counts[strings.ToLower(topic)]++
+		}
 		a.attachEvent()
 		if a.EventText != "" {
 			a.Score += .06

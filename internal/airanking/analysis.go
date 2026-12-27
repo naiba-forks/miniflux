@@ -16,7 +16,7 @@ import (
 
 // AnalysisSchemaVersion is stored with every analysis so later prompt
 // changes can be told apart from older rows.
-const AnalysisSchemaVersion = 1
+const AnalysisSchemaVersion = 2
 
 // Ordinal judgments use a 0-3 scale with explicit level definitions in the
 // prompt, which spreads results better than a single 1-10 score.

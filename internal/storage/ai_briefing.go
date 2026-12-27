@@ -29,12 +29,14 @@ func (s *Storage) SetBriefingMinutes(userID int64, minutes int) error {
 
 // No bodies or embeddings on this path. Apply the limit only to ordinary
 // candidates, never to a watch or to something the reader set aside.
+// The total covers all unread candidates before applying that limit.
 // Match sibling IDs before joining historical entries. Otherwise stale
 // table statistics can trigger repeated scans of an entire user's history.
 func (s *Storage) BriefingArticles(userID int64) ([]airanking.BriefingArticle, int, error) {
 	rows, err := s.db.Query(`
         WITH candidates AS MATERIALIZED (
-            SELECT e.id, a.cluster_id, `+aiWatchMatched+` AS watched,p.saved_at IS NOT NULL AS saved,e.published_at
+            SELECT e.id, a.cluster_id, `+aiWatchMatched+` AS watched,p.saved_at IS NOT NULL AS saved,
+                e.published_at,e.status='read' AS already_read
             FROM entries e JOIN feeds f ON f.id=e.feed_id JOIN categories c ON c.id=f.category_id
             JOIN entry_ai_analysis a ON a.entry_id=e.id AND a.user_id=e.user_id
             LEFT JOIN ai_briefing_progress p ON p.entry_id=e.id AND p.user_id=e.user_id
@@ -43,7 +45,7 @@ func (s *Storage) BriefingArticles(userID int64) ([]airanking.BriefingArticle, i
                 OR (p.saved_at IS NOT NULL AND e.status IN ('read','unread')))
         ), numbered AS (
             SELECT *,row_number() OVER (PARTITION BY watched OR saved ORDER BY published_at DESC,id DESC) AS pos,
-                count(*) FILTER (WHERE NOT watched AND NOT saved) OVER () AS total FROM candidates
+                count(*) FILTER (WHERE NOT already_read) OVER () AS total FROM candidates
         ), batch AS MATERIALIZED (
             SELECT * FROM numbered WHERE watched OR saved OR pos<=$2
         ), siblings AS MATERIALIZED (
@@ -61,8 +63,8 @@ func (s *Storage) BriefingArticles(userID int64) ([]airanking.BriefingArticle, i
               AND (past.published_at,past.id)<(s.published_at,s.id)
             ORDER BY s.id,past.published_at DESC,past.id DESC
         )
-        SELECT e.id,e.feed_id,e.title,f.title,e.url,e.published_at,e.created_at,e.starred,
-            COALESCE(a.cluster_id,0),a.analysis,a.rank_score,a.exploration,a.folded,b.watched,b.saved,b.total,
+        SELECT e.id,e.feed_id,e.title,f.title,e.url,e.published_at,e.created_at,b.already_read,
+            COALESCE(a.cluster_id,0),a.analysis,a.analysis_schema_version,a.rank_score,a.exploration,a.folded,b.watched,b.saved,b.total,
             COALESCE(previous.entry_id,0),COALESCE(history.analysis->>'summary','')
         FROM batch b JOIN entries e ON e.id=b.id JOIN feeds f ON f.id=e.feed_id
         JOIN entry_ai_analysis a ON a.entry_id=e.id
@@ -78,7 +80,9 @@ func (s *Storage) BriefingArticles(userID int64) ([]airanking.BriefingArticle, i
 	for rows.Next() {
 		var a airanking.BriefingArticle
 		var analysis []byte
-		if err := rows.Scan(&a.ID, &a.FeedID, &a.Title, &a.Feed, &a.URL, &a.Published, &a.Collected, &a.Starred, &a.ClusterID, &analysis, &a.Rank, &a.Explore, &a.Folded, &a.Watch, &a.Later, &total, &a.PreviousID, &a.Previous); err != nil {
+		if err := rows.Scan(&a.ID, &a.FeedID, &a.Title, &a.Feed, &a.URL, &a.Published, &a.Collected, &a.Read,
+			&a.ClusterID, &analysis, &a.AnalysisVersion, &a.Rank, &a.Explore, &a.Folded, &a.Watch, &a.Later, &total,
+			&a.PreviousID, &a.Previous); err != nil {
 			return nil, 0, err
 		}
 		if err := json.Unmarshal(analysis, &a.Analysis); err != nil {
@@ -143,7 +147,11 @@ func (s *Storage) NeedsBriefingComparison(userID int64) (bool, error) {
 }
 
 func (s *Storage) StartBriefing(userID int64, b *airanking.Briefing, shadow bool) (int64, error) {
-	if len(b.EntryIDs) == 0 || (shadow && len(b.Selected) == 0) {
+	ids := b.EntryIDs
+	if !shadow {
+		ids = b.UnreadIDs()
+	}
+	if len(ids) == 0 || (shadow && len(b.Selected) == 0) {
 		return 0, nil
 	}
 	tx, err := s.lockBriefing(userID)
@@ -160,7 +168,7 @@ func (s *Storage) StartBriefing(userID int64, b *airanking.Briefing, shadow bool
 	err = tx.QueryRow(`INSERT INTO ai_briefing_rounds(user_id,minutes,shadow,entry_ids,selected_ids,baseline_ids)
         SELECT $1::bigint,$2,$3::boolean,$4,COALESCE($5::bigint[],'{}'),COALESCE($6::bigint[],'{}')
         WHERE NOT $3 OR NOT EXISTS (SELECT 1 FROM ai_briefing_rounds WHERE user_id=$1 AND shadow AND started_at>now()-interval '24 hours') RETURNING id`,
-		userID, b.Minutes, shadow, pq.Array(b.EntryIDs), pq.Array(b.Selected), pq.Array(b.Baseline)).Scan(&id)
+		userID, b.Minutes, shadow, pq.Array(ids), pq.Array(b.Selected), pq.Array(b.Baseline)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -195,8 +203,8 @@ func (s *Storage) SaveBriefingArticle(userID, entryID int64, keep bool) error {
 	return tx.Commit()
 }
 
-// Completion always refers to server-side IDs. Recheck protection and
-// visibility at action time, including changes made in another tab.
+// Completion always refers to server-side IDs. Recheck visibility at
+// action time, including changes made in another tab.
 func (s *Storage) CompleteBriefing(userID, roundID int64, markRead bool) (int, error) {
 	tx, err := s.lockBriefing(userID)
 	if err != nil {
@@ -214,8 +222,29 @@ func (s *Storage) CompleteBriefing(userID, roundID int64, markRead bool) (int, e
 	if err != nil {
 		return 0, err
 	}
-	var eligible pq.Int64Array
-	err = tx.QueryRow(`WITH accepted AS (
+	if markRead {
+		// Reading is independent of progress. A saved or watched article
+		// can be visible even when it already has a completion timestamp.
+		var changed int
+		err = tx.QueryRow(`WITH visible AS (
+            SELECT e.id FROM entries e JOIN feeds f ON f.id=e.feed_id JOIN categories c ON c.id=f.category_id
+            JOIN entry_ai_analysis a ON a.entry_id=e.id AND a.user_id=e.user_id
+            LEFT JOIN ai_briefing_progress p ON p.entry_id=e.id AND p.user_id=e.user_id
+            WHERE e.user_id=$1 AND e.id=ANY($2) AND e.status='unread'
+              AND NOT f.hide_globally AND NOT c.hide_globally
+              AND (NOT a.folded OR p.saved_at IS NOT NULL OR `+aiWatchMatched+`)
+            ORDER BY e.id FOR UPDATE OF e
+        ), marked AS (
+            UPDATE entries e SET status='read',changed_at=$3 FROM visible
+            WHERE e.id=visible.id AND e.user_id=$1 AND e.status='unread' RETURNING e.id
+        ) UPDATE ai_briefing_rounds SET read_ids=ARRAY(SELECT id FROM marked)
+            WHERE id=$4 AND user_id=$1 RETURNING cardinality(read_ids)`, userID, ids, at, roundID).Scan(&changed)
+		if err != nil {
+			return 0, err
+		}
+		return changed, tx.Commit()
+	}
+	result, err := tx.Exec(`
         INSERT INTO ai_briefing_progress AS p (user_id,entry_id,completed_at)
         SELECT e.user_id,e.id,$3 FROM entries e JOIN feeds f ON f.id=e.feed_id JOIN categories c ON c.id=f.category_id
         JOIN entry_ai_analysis a ON a.entry_id=e.id AND a.user_id=e.user_id
@@ -223,24 +252,15 @@ func (s *Storage) CompleteBriefing(userID, roundID int64, markRead bool) (int, e
           AND NOT a.folded AND NOT f.hide_globally AND NOT c.hide_globally AND NOT `+aiWatchMatched+`
         ORDER BY e.id FOR UPDATE OF e
         ON CONFLICT(entry_id) DO UPDATE SET completed_at=EXCLUDED.completed_at
-        WHERE p.saved_at IS NULL AND p.completed_at IS NULL RETURNING entry_id
-    ) SELECT COALESCE(array_agg(entry_id),'{}') FROM accepted`, userID, ids, at).Scan(&eligible)
+        WHERE p.saved_at IS NULL AND p.completed_at IS NULL`, userID, ids, at)
 	if err != nil {
 		return 0, err
 	}
-	n := len(eligible)
-	if markRead {
-		var changed pq.Int64Array
-		err = tx.QueryRow(`WITH marked AS (
-            UPDATE entries SET status='read',changed_at=$3 WHERE user_id=$1 AND id=ANY($2) AND status='unread' AND NOT starred RETURNING id
-        ) UPDATE ai_briefing_rounds SET read_ids=ARRAY(SELECT id FROM marked)
-            WHERE id=$4 AND user_id=$1 RETURNING read_ids`, userID, eligible, at, roundID).Scan(&changed)
-		if err != nil {
-			return 0, err
-		}
-		n = len(changed)
+	n, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
 	}
-	return n, tx.Commit()
+	return int(n), tx.Commit()
 }
 
 func (s *Storage) UndoBriefing(userID, roundID int64) error {

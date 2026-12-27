@@ -546,7 +546,7 @@
     "briefing.finish": "完成本次速覽",
     "briefing.finish_hint": "預設只記錄進度。批次標為已讀包含本頁收合的群組，不含 AI 摺疊的文章。",
     "briefing.mark": "同時將本批標為已讀",
-    "briefing.confirm": "確定將本批含收合群組的文章標為已讀？稍後閱讀、收藏和關注的文章會保留。",
+    "briefing.confirm": "確定將本頁全部未讀文章標為已讀？包含收合的群組和命中的關注。收藏和「稍後閱讀」標記會保留。",
     "briefing.batch": "本批 %d 篇，共 %d 篇",
     "briefing.last": "上次完成於%s",
     "briefing.empty": "本期速覽已完成，可在「全部文章」回顧。",

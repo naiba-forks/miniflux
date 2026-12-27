@@ -30,20 +30,13 @@ function initializeBriefing() {
         if (event.key === "Escape" && !completing) showConfirmation(false);
     });
 
-    function updateCount() {
+    function updateControls() {
         if (!finish) return;
-        const count = root.querySelectorAll('[data-read-eligible][aria-pressed="false"]').length;
-        root.querySelectorAll("[data-read-count]").forEach(label => label.textContent = count);
         finish.disabled = completing || pendingSaves > 0;
-        read.disabled = finish.disabled || count === 0;
+        read.disabled = finish.disabled;
         cancel.disabled = completing;
-        mark.disabled = completing || count === 0;
-        if (!count) {
-            mark.checked = false;
-            if (!confirmation.hidden) showConfirmation(false);
-        }
+        if (mark) mark.disabled = completing;
     }
-    updateCount();
 
     // Keep keyboard actions from targeting a story hidden by a closed group.
     root.addEventListener("toggle", event => {
@@ -138,8 +131,10 @@ function initializeBriefing() {
         status.textContent = "";
         const action = button.dataset.briefingAction;
         if (action === "cancel") return showConfirmation(false);
-        if (action === "complete" && mark.checked) return showConfirmation(true);
-        if (action === "read" && (confirmation.hidden || !mark.checked)) return;
+        // With only watches and saved articles, there is no ordinary
+        // progress to record. The only action still requires confirmation.
+        if (action === "complete" && (!mark || mark.checked)) return showConfirmation(true);
+        if (action === "read" && (confirmation.hidden || (mark && !mark.checked))) return;
         button.disabled = true;
         const saving = button.hasAttribute("data-save-briefing");
         try {
@@ -147,7 +142,7 @@ function initializeBriefing() {
                 await summarize(button);
             } else if (saving) {
                 pendingSaves++;
-                updateCount();
+                updateControls();
                 const keep = button.getAttribute("aria-pressed") !== "true";
                 await post({ action: keep ? "save" : "remove", entry_id: Number(button.dataset.saveBriefing) });
                 button.setAttribute("aria-pressed", String(keep));
@@ -160,7 +155,7 @@ function initializeBriefing() {
                     return;
                 }
                 completing = true;
-                updateCount();
+                updateControls();
                 await post({ action, round_id: Number(button.dataset.undo || root.dataset.round) });
                 // Loading a fresh snapshot also resets the optional read checkbox.
                 location.replace(root.dataset.briefingUrl + "?minutes=" + root.dataset.minutes);
@@ -172,7 +167,7 @@ function initializeBriefing() {
         } finally {
             if (saving) pendingSaves--;
             button.disabled = false;
-            updateCount();
+            updateControls();
         }
     });
 }

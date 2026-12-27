@@ -97,6 +97,7 @@ func TestAnalysisPromptIncludesProfileExamplesAndWatches(t *testing.T) {
 	})
 	for _, expected := range []string{
 		"Simplified Chinese", "不想看手机促销", "REJECTED (advertorial): Phone sale",
+		"Put the main subject first", "use its purpose as the first label",
 		"REJECTED (not interested in this topic or kind of post): Which rod to buy?", "ACCEPTED: Go release",
 		"7: Go 发布新版本", "satisfies all its conditions", "do not decrease info_density or originality because the body is missing",
 	} {

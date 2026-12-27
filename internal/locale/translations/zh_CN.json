@@ -546,7 +546,7 @@
     "briefing.finish": "完成本次速览",
     "briefing.finish_hint": "默认只记录进度。批量已读包含本页收起的分组，不含 AI 折叠的文章。",
     "briefing.mark": "同时将本批标为已读",
-    "briefing.confirm": "确定将本批文章标为已读？包括收起的分组，跳过留着读、收藏和关注的文章。",
+    "briefing.confirm": "确定将本页全部未读文章标为已读？包括收起的分组和命中的关注。收藏和「留着读」标记会保留。",
     "briefing.batch": "本批 %d 篇，共 %d 篇",
     "briefing.last": "上次完成于%s",
     "briefing.empty": "本期速览已完成，可在「全部文章」回看。",
