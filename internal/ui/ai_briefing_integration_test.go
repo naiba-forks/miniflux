@@ -110,20 +110,16 @@ func TestBriefingInlineSummaries(t *testing.T) {
 			row.ChildrenFiltered("details").Find(".item-ai-key-points").Text() != "补充说明" {
 			t.Fatalf("missing, duplicated or hidden summary or actions for %q", title)
 		}
-		wantDepth := 0
-		if title == "Frankfurt server sale" {
-			wantDepth = 1
-		}
-		if depth := row.ParentsFiltered("details").Length(); depth != wantDepth {
-			t.Fatalf("%s requires %d expansions, want %d", title, depth, wantDepth)
+		if row.ParentsFiltered("details, [hidden]").Length() != 0 || row.Is("[hidden]") {
+			t.Fatalf("reading the summary of %q must not require expanding a group", title)
 		}
 	}
 	topic := doc.Find(".briefing-topic").Has(".category:contains('research')")
 	if topic.Length() != 1 || topic.ChildrenFiltered(".briefing-article").Find(".briefing-title").Text() != "Normal two" ||
-		topic.ChildrenFiltered("details").ChildrenFiltered("summary").Text() != "同主题另有 1 篇" ||
-		topic.ChildrenFiltered("details").Find(".briefing-title").Text() != "Frankfurt server sale" ||
+		topic.Find(".briefing-topic-heading small").Text() != "共 2 篇 · 重点 1 篇" ||
+		topic.Find(".briefing-additional .briefing-title").Text() != "Frankfurt server sale" ||
 		topic.Find(".briefing-highlight [data-readable]").Length() != 1 {
-		t.Fatal("topic must show its lead once and list only additional articles below it")
+		t.Fatal("the lead and the lower-ranked article should both be readable, with only the lead highlighted")
 	}
 	if !strings.Contains(page, "较早发布的文章 (67)") || strings.Contains(page, "历史促销") || !strings.Contains(page, "不含 AI 折叠的文章") ||
 		!strings.Contains(page, "折叠文章复查") || strings.Contains(page, "Junk buy now") {
@@ -176,42 +172,74 @@ func TestBriefingTopicHighlights(t *testing.T) {
 		t.Fatal(err)
 	}
 	topic := doc.Find(`.briefing-topic[aria-label="testing"]`)
-	visible := topic.ChildrenFiltered(".briefing-article")
-	if topic.Length() != 1 || topic.Find(".category").Length() != 1 || visible.Length() != 2 ||
-		visible.First().Find(".briefing-title").Text() != "Normal two" ||
-		visible.Last().ChildrenFiltered("header").Find(".briefing-title").Text() != "Story A first" {
-		t.Fatalf("unexpected topic highlights: %s", visible.Find(".briefing-title").Text())
+	highlights := topic.ChildrenFiltered(".briefing-article")
+	if topic.Length() != 1 || topic.Find(".category").Length() != 1 || highlights.Length() != 2 ||
+		highlights.First().Find(".briefing-title").Text() != "Normal two" ||
+		highlights.Last().ChildrenFiltered("header").Find(".briefing-title").Text() != "Story A first" {
+		t.Fatalf("unexpected topic highlights: %s", highlights.Find(".briefing-title").Text())
+	}
+	additional := topic.Find(".briefing-additional > .briefing-article")
+	if additional.Length() != 1 || additional.ParentsFiltered("details, [hidden]").Length() != 0 || additional.Is("[hidden]") ||
+		additional.Find(".briefing-title").Text() != "Frankfurt server sale" ||
+		strings.TrimSpace(additional.ChildrenFiltered(".briefing-summary").Text()) != "Summary of Frankfurt server sale" {
+		t.Fatal("all independent stories need an inline title and summary even in the short brief")
 	}
 	if heading := topic.ChildrenFiltered(".briefing-topic-heading"); heading.Find(".category").Text() != "testing" ||
-		heading.Find("small").Text() != "2 / 3" || visible.Find(".category").Length() != 0 {
+		heading.Find("small").Text() != "Total (3) · Highlights (2)" || topic.Find(".briefing-article .category").Length() != 0 {
 		t.Fatal("the topic must label the whole group and count stories, not duplicate reports")
+	}
+	if filter := doc.Find("input[type=checkbox][data-topic-highlights]"); filter.Length() != 1 || filter.Is(":checked") {
+		t.Fatal("showing only topic highlights must be opt-in for the whole page")
 	}
 	readable := topic.Find(".briefing-highlight [data-readable]")
 	if readable.Length() != 2 || readable.First().Text() != "Summary of Normal two" ||
 		readable.Last().Text() != "Two reports confirm a rate increase" {
 		t.Fatalf("unexpected spoken highlights: %s", readable.Text())
 	}
-	more := topic.ChildrenFiltered("details")
-	if more.Length() != 1 || more.Is("[open]") || more.Find(".briefing-title").Text() != "Frankfurt server sale" ||
-		visible.Last().Find("details .briefing-title").Text() != "Story A copy" || topic.Find(".briefing-article").Length() != 4 {
+	sources := highlights.Last().ChildrenFiltered("details").Has(".briefing-article")
+	if sources.Length() != 1 || sources.Is("[open]") || sources.Find(".briefing-title").Text() != "Story A copy" ||
+		topic.Find(".briefing-article").Length() != 4 {
 		t.Fatal("extra stories and alternate sources must stay separate and appear only once")
 	}
 	// Closed details can retain an offsetParent in Chromium. Keyboard
 	// navigation relies on these rows having no layout box.
 	const hiddenRows = ".briefing details:not([open])>.briefing-article"
 	css := client.get(doc.Find("link[rel=stylesheet]").AttrOr("href", ""))
-	if topic.Find(hiddenRows).Length() != 2 || !strings.Contains(css, hiddenRows+"{display:none}") {
-		t.Fatal("closed topic stories and sources must be excluded from keyboard navigation")
+	if hidden := topic.Find(hiddenRows); hidden.Length() != 1 || hidden.Find(".briefing-title").Text() != "Story A copy" ||
+		!strings.Contains(css, hiddenRows+"{display:none}") {
+		t.Fatal("only alternate reports should be excluded from keyboard navigation")
 	}
-	more.SetAttr("open", "")
-	if hidden := topic.Find(hiddenRows); hidden.Length() != 1 || hidden.Find(".briefing-title").Text() != "Story A copy" {
-		t.Fatal("expanding a topic should keep alternate sources hidden")
+	sources.SetAttr("open", "")
+	if topic.Find(hiddenRows).Length() != 0 {
+		t.Fatal("expanding the sources should make all reports accessible")
 	}
-	citations := visible.Last().Find(".briefing-citation")
+	citations := highlights.Last().Find(".briefing-citation")
 	want := fmt.Sprintf("%d %d %s %s", f.ID("Normal one"), f.ID("Normal two"),
 		citations.First().AttrOr("data-ai-open", ""), citations.Last().AttrOr("data-ai-open", ""))
 	if got := strings.TrimSpace(doc.Find("[data-summarize]").AttrOr("data-summarize", "")); citations.Length() != 2 || got != want {
 		t.Fatalf("synthesis sources %q, want %q", got, want)
+	}
+
+	// Even a story longer than the entire reading budget must remain
+	// readable alongside lower-scoring stories in the same topic.
+	longSummary := strings.Repeat("Full review. ", 70) + "Final finding."
+	if _, err := db.Exec(`UPDATE entry_ai_analysis SET analysis=analysis || jsonb_build_object('summary',$1::text)
+		WHERE entry_id=$2`, longSummary, f.ID("Normal two")); err != nil {
+		t.Fatal(err)
+	}
+	doc, err = goquery.NewDocumentFromReader(strings.NewReader(client.get("/ai-briefing?minutes=3")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic = doc.Find(`.briefing-topic[aria-label="testing"]`)
+	additional = topic.Find(".briefing-additional > .briefing-article")
+	if topic.Find(".briefing-topic-heading small").Text() != "Total (3) · Highlights (1)" ||
+		additional.Length() != 2 || additional.ParentsFiltered("details, [hidden]").Length() != 0 || additional.Is("[hidden]") ||
+		additional.First().Find(".briefing-title").Text() != "Normal two" ||
+		strings.TrimSpace(additional.First().ChildrenFiltered(".briefing-summary").Text()) != longSummary ||
+		additional.Last().Find(".briefing-title").Text() != "Frankfurt server sale" ||
+		topic.Find(".briefing-highlight [data-readable]").Text() != "Two reports confirm a rate increase" {
+		t.Fatal("the reading budget must limit narration without hiding or truncating other stories")
 	}
 }
 

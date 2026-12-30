@@ -122,23 +122,25 @@
         {{ range $b.Picks }}{{ template "briefing_article" (dict "article" . "user" $.user "highlight" true) }}{{ end }}
         {{ end }}
         {{ if $b.Groups }}
-        <h2>{{ t "briefing.topics" }}</h2>
+        <div class="briefing-topics-header">
+            <h2>{{ t "briefing.topics" }}</h2>
+            <label class="initially-hidden"><input type="checkbox" data-topic-highlights autocomplete="off"> {{ t "briefing.highlights_only" }}</label>
+        </div>
         {{ range $b.Groups }}
         <section class="briefing-topic"{{ with .Topic }} aria-label="{{ . }}"{{ end }}>
             {{ if .Topic }}
             <div class="briefing-topic-heading">
                 <span class="category" dir="auto">{{ .Topic }}</span>
-                {{ if gt (len .Items) 1 }}<small dir="ltr">{{ len .Visible }} / {{ len .Items }}</small>{{ end }}
+                {{ if gt (len .Items) 1 }}<small>{{ t "briefing.topic_counts" (len .Items) (len .Highlights) }}</small>{{ end }}
             </div>
             {{ end }}
-            {{ range .Visible }}
+            {{ range .Highlights }}
             {{ template "briefing_article" (dict "article" . "user" $.user "highlight" true) }}
             {{ end }}
-            {{ with .More }}
-            <details>
-                <summary>{{ t "briefing.more_on_topic" (len .) }}</summary>
+            {{ with .Additional }}
+            <div class="briefing-additional">
                 {{ template "briefing_list" (dict "articles" . "user" $.user) }}
-            </details>
+            </div>
             {{ end }}
         </section>
         {{ end }}

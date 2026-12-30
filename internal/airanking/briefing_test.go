@@ -246,9 +246,9 @@ func TestBriefingHighlightsIndependentStoriesOnOneTopic(t *testing.T) {
 		t.Fatalf("expected the update and the other independent story, got %v", got)
 	}
 	group := b.Groups[0]
-	if len(group.Visible()) != 2 || group.Visible()[0].ID != 4 || group.Visible()[1].ID != 3 ||
-		len(group.Visible()[0].Related) != 1 || group.Visible()[0].Related[0].ID != 5 ||
-		len(group.More()) != 1 || group.More()[0].ID != 6 {
+	if len(group.Highlights()) != 2 || group.Highlights()[0].ID != 4 || group.Highlights()[1].ID != 3 ||
+		len(group.Highlights()[0].Related) != 1 || group.Highlights()[0].Related[0].ID != 5 ||
+		len(group.Additional()) != 1 || group.Additional()[0].ID != 6 {
 		t.Fatalf("unexpected topic partition: %+v", group)
 	}
 	if !slices.Equal(b.HighlightIDs(4), []int64{1, 2, 5, 4}) || !slices.Equal(b.EntryIDs, []int64{1, 2, 3, 4, 5, 6}) {
@@ -320,18 +320,18 @@ func TestBriefingTopicStoryBudget(t *testing.T) {
 	}
 	short := BuildBriefing(input, nil, now, 3)
 	if !slices.Equal(short.HighlightIDs(12), []int64{1, 2, 4}) || len(short.Groups) != 1 ||
-		len(short.Groups[0].More()) != 1 || short.Groups[0].More()[0].ID != 3 {
+		len(short.Groups[0].Additional()) != 1 || short.Groups[0].Additional()[0].ID != 3 {
 		t.Fatalf("missing exact fit after a long story: %+v", short)
 	}
 	input[3].Analysis.Summary += "字"
 	short = BuildBriefing(input, nil, now, 3)
 	if !slices.Equal(short.HighlightIDs(12), []int64{1, 2}) || len(short.Groups) != 1 ||
-		len(short.Groups[0].More()) != 2 || short.Groups[0].More()[0].ID != 3 || short.Groups[0].More()[1].ID != 4 {
-		t.Fatalf("over budget or reordered hidden stories: %+v", short)
+		len(short.Groups[0].Additional()) != 2 || short.Groups[0].Additional()[0].ID != 3 || short.Groups[0].Additional()[1].ID != 4 {
+		t.Fatalf("over budget or reordered additional stories: %+v", short)
 	}
 	full := BuildBriefing(input, nil, now, 10)
 	if !slices.Equal(full.HighlightIDs(12), []int64{1, 2, 3, 4}) || len(full.Groups) != 1 ||
-		len(full.Groups[0].More()) != 0 || len(full.Groups[0].Visible()) != 2 || full.Groups[0].Visible()[1].Analysis.Summary != input[3].Analysis.Summary {
+		len(full.Groups[0].Additional()) != 0 || len(full.Groups[0].Highlights()) != 2 || full.Groups[0].Highlights()[1].Analysis.Summary != input[3].Analysis.Summary {
 		t.Fatalf("long brief omitted or truncated a story: %+v", full)
 	}
 }
@@ -362,7 +362,7 @@ func TestBriefingTopicCompetition(t *testing.T) {
 			}
 			total := len(b.Other)
 			for _, group := range b.Groups {
-				total += len(group.Visible()) + len(group.More())
+				total += len(group.Highlights()) + len(group.Additional())
 			}
 			if total != 3 || len(b.Groups) > tc.limit {
 				t.Fatalf("unexpected topic partition: %+v", b)
@@ -389,7 +389,7 @@ func TestBriefingTopicCompetition(t *testing.T) {
 	promotion.Analysis.ContentType, exploration.Explore = ContentTypePromotion, true
 	var b Briefing
 	b.organizeTopics(BriefingStack{story(1, "A", .9), promotion, exploration, story(4, "A", .45), story(5, "A", .449)}, counts, 1, 2600)
-	if !slices.Equal(b.HighlightIDs(12), []int64{1, 4}) || len(b.Groups) != 1 || len(b.Groups[0].More()) != 3 {
+	if !slices.Equal(b.HighlightIDs(12), []int64{1, 4}) || len(b.Groups) != 1 || len(b.Groups[0].Additional()) != 3 {
 		t.Fatalf("unexpected eligibility for additional stories: %+v", b)
 	}
 }

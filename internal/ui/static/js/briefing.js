@@ -45,6 +45,18 @@ function initializeBriefing() {
         }
     }, true);
 
+    const highlightsOnly = root.querySelector("[data-topic-highlights]");
+    const additionalStories = root.querySelectorAll(".briefing-additional");
+    if (highlightsOnly && additionalStories.length) {
+        highlightsOnly.closest("label").classList.remove("initially-hidden");
+        highlightsOnly.addEventListener("change", () => {
+            for (const group of additionalStories) {
+                group.hidden = highlightsOnly.checked;
+                if (group.hidden) group.querySelector(".current-item")?.classList.remove("current-item");
+            }
+        });
+    }
+
     async function post(data) {
         const response = await sendPOSTRequest(root.dataset.briefingUrl, data);
         const used = root.querySelector("[data-briefing-used]");

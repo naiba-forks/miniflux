@@ -67,13 +67,15 @@ func (a *BriefingArticle) attachEvent() {
 }
 
 type BriefingGroup struct {
-	Topic         string
-	Items         BriefingStack
-	visible, next int
+	Topic                string
+	Items                BriefingStack
+	highlightCount, next int
 }
 
-func (g BriefingGroup) Visible() BriefingStack { return g.Items[:g.visible] }
-func (g BriefingGroup) More() BriefingStack    { return g.Items[g.visible:] }
+// The reading budget selects highlights for synthesis and narration.
+// Every independent story in a selected topic is available inline.
+func (g BriefingGroup) Highlights() BriefingStack { return g.Items[:g.highlightCount] }
+func (g BriefingGroup) Additional() BriefingStack { return g.Items[g.highlightCount:] }
 
 type Briefing struct {
 	Minutes                      int
@@ -267,8 +269,8 @@ func BuildBriefing(input []BriefingArticle, interests BriefingInterests, now tim
 	})
 	baseline := append([]*BriefingArticle(nil), pool...)
 	sort.SliceStable(pool, func(i, j int) bool { return pool[i].Score > pool[j].Score })
-	// Budget the visible text, including a small scanning cost per row.
-	// Details, source articles and a reader's watches are extra.
+	// Budget picks, topic highlights and exploration, including time to scan each row.
+	// Additional stories, sources and a reader's watches are extra.
 	budget := minutes * 260
 	limit, perFeed, groupLimit := 5, 2, 12
 	if minutes == 3 {
@@ -380,7 +382,7 @@ func (b *Briefing) organizeTopics(rest []*BriefingArticle, counts map[string]int
 		if len(b.Groups) < limit {
 			budget = b.expandTopics(budget, priority(group))
 			if cost := group.nextStoryCost(budget); cost > 0 {
-				group.showNext()
+				group.highlightNext()
 				b.Groups = append(b.Groups, group)
 				budget -= cost
 				continue
@@ -404,7 +406,7 @@ func (b *Briefing) expandTopics(budget int, nextTopicScore float64) int {
 			if cost == 0 {
 				continue
 			}
-			score := g.Items[g.next].Score - .07*math.Log2(float64(g.visible+1))
+			score := g.Items[g.next].Score - .07*math.Log2(float64(g.highlightCount+1))
 			if score > bestScore {
 				best, bestScore, bestCost = g, score, cost
 			}
@@ -412,7 +414,7 @@ func (b *Briefing) expandTopics(budget int, nextTopicScore float64) int {
 		if best == nil {
 			break
 		}
-		best.showNext()
+		best.highlightNext()
 		budget -= bestCost
 	}
 	return budget
@@ -422,12 +424,12 @@ func (b *Briefing) expandTopics(budget int, nextTopicScore float64) int {
 // other topics get a turn before this one. Charge for the topic label once.
 func (g *BriefingGroup) nextStoryCost(budget int) int {
 	titleCost := 0
-	if g.visible == 0 {
+	if g.highlightCount == 0 {
 		titleCost = utf8.RuneCountInString(g.Topic)
 	}
 	for ; g.next < len(g.Items); g.next++ {
 		article := g.Items[g.next]
-		if g.visible > 0 && !article.worthHighlighting() {
+		if g.highlightCount > 0 && !article.worthHighlighting() {
 			continue
 		}
 		cost := titleCost + article.readingCost()
@@ -438,17 +440,17 @@ func (g *BriefingGroup) nextStoryCost(budget int) int {
 	return 0
 }
 
-// Keep skipped stories in score order below the visible ones.
-func (g *BriefingGroup) showNext() {
+// Keep additional stories in score order after the highlights.
+func (g *BriefingGroup) highlightNext() {
 	article := g.Items[g.next]
-	copy(g.Items[g.visible+1:g.next+1], g.Items[g.visible:g.next])
-	g.Items[g.visible] = article
-	g.visible++
+	copy(g.Items[g.highlightCount+1:g.next+1], g.Items[g.highlightCount:g.next])
+	g.Items[g.highlightCount] = article
+	g.highlightCount++
 	g.next++
 }
 
-// HighlightIDs returns only the sources of visible highlights in display
-// order. Never send collapsed groups, watches or saved items by accident.
+// HighlightIDs returns sources for picks and topic highlights in display order.
+// Showing additional stories inline must not include them in synthesis.
 func (b Briefing) HighlightIDs(limit int) []int64 {
 	var ids []int64
 	add := func(a *BriefingArticle) {
@@ -464,7 +466,7 @@ func (b Briefing) HighlightIDs(limit int) []int64 {
 		add(a)
 	}
 	for _, group := range b.Groups {
-		for _, a := range group.Visible() {
+		for _, a := range group.Highlights() {
 			add(a)
 		}
 	}
