@@ -1,9 +1,17 @@
 MinifluxNg
 ==========
 
-MinifluxNg is a fork of [Miniflux](https://github.com/miniflux/v2) — a minimalist and opinionated feed reader — with additional features for AI-powered reading, web scraping, and JavaScript rendering.
+> **已归档 · Archived**
+>
+> 信息太多了，每天追着未读列表跑，挺累的。我试过让 AI 给文章打分，可它很难猜中我今天想读什么。
+>
+> 以后就关注几个有意思的活人，看看他们在做什么、怎么想。需要什么信息，我就主动去找。对我来说，已经不需要 RSS 了。
+>
+> Keeping up with my feeds wore me out. I tried using AI to rank articles, but it struggled to tell what I’d want to read on any given day.
+>
+> I’ll follow a few people I find interesting, see what they’re working on, and hear what they think. When I need information, I’ll go looking for it. I no longer need RSS.
 
-Regularly synced with upstream Miniflux to stay current with bug fixes and improvements.
+MinifluxNg is a fork of [Miniflux](https://github.com/miniflux/v2) — a minimalist and opinionated feed reader — with additional features for AI-powered reading, web scraping, and JavaScript rendering.
 
 Fork Features
 -------------
